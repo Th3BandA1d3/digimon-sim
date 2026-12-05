@@ -99,7 +99,7 @@ export class GameView {
     return {
       log: (m, kind) => { this.logLines.push({ m, kind, t: this.g.turn }); this.flashLog(m, kind); },
       changed: () => this.render(),
-      fx: (kind, a) => { this.lastFx = { kind, uid: a?.uid }; },
+      fx: (kind, a) => { this.lastFx = { kind, uid: a?.uid }; this.feel(kind); if (kind === 'security' && a?.def) this.reveal(a.def); },
       pace: async (kind) => {
         const human = !this.o.watch && this.g.active === this.me && !this.me.isAI;
         if (this.o.watch) { await this.watchGate(); return; }
@@ -122,6 +122,23 @@ export class GameView {
     if (this.paused) { await new Promise((r) => { this.stepWaiter = r; }); this.stepWaiter = null; }
   }
   note(m) { toast(m, 3400); }
+  // A short buzz on phones for the big moments (Settings → Vibration).
+  feel(kind) {
+    if (getSettings().haptics === false || !navigator.vibrate) return;
+    const p = { attack: 15, security: 30, delete: [20, 40, 20], digivolve: 12, win: [60, 60, 120] }[kind]; if (p) try { navigator.vibrate(p); } catch { /* not allowed */ }
+  }
+  // The security card flips up big in the middle of the board for a moment.
+  reveal(def) {
+    const el = document.createElement('div'); el.className = 'reveal';
+    el.innerHTML = `<div class="flip">${cardFace(def)}</div><small>Security check</small>`;
+    document.body.appendChild(el); setTimeout(() => el.classList.add('out'), 1050); setTimeout(() => el.remove(), 1400);
+  }
+  celebrate() {
+    this.feel('win'); const el = document.createElement('div'); el.className = 'confetti';
+    const cols = ['var(--accent)', 'var(--accent2)', '#ff6a4a', '#5fd08a', '#c05cff', '#ffd23f'];
+    el.innerHTML = Array.from({ length: 36 }, (_, i) => `<i style="left:${(i * 37) % 100}%;background:${cols[i % cols.length]};animation-delay:${(i % 9) * 0.07}s;--r:${(i * 53) % 360}deg"></i>`).join('');
+    document.body.appendChild(el); setTimeout(() => el.remove(), 3200);
+  }
   flashLog(m, kind) {
     const el = $('.lastlog', this.root); if (el) { el.textContent = m; el.className = `lastlog ${kind || ''}`; }
   }
@@ -139,15 +156,20 @@ export class GameView {
     this.root.onclick = (e) => this.click(e);
     this.render();
   }
+  // One half of the playmat. Opponent (top, mirrored): Trash · Deck … Raising area · Security, then their battle area.
+  // You (bottom): your battle area, then Security · Raising area … Deck · Trash, your name bar and hand.
   sideHtml(pl, mine) {
-    const g = this.g; const hideHand = !mine || (this.o.watch && pl.isAI && false);
-    const bar = `<div class="pbar ${g.active === pl ? 'active' : ''}"><b>${h(pl.name)}</b>
-      <span title="Security">🛡 ${pl.security.length}</span><span title="Deck">🂠 ${pl.deck.length}</span><span title="Hand">✋ ${pl.hand.length}</span>
-      <button class="mini" data-trash="${pl.idx}" title="Trash">🗑 ${pl.trash.length}</button><span title="Digi-Egg deck">🥚 ${pl.eggs.length}</span></div>`;
-    const breed = `<div class="breed"><small>Breeding</small>${pl.breeding ? this.stackHtml(pl.breeding, pl) : '<div class="slot"></div>'}</div>`;
-    const field = `<div class="field">${pl.field.length ? pl.field.map((st) => this.stackHtml(st, pl)).join('') : '<div class="emptyf">No Digimon</div>'}</div>`;
-    const hand = mine && !(this.o.watch && false) ? `<div class="hand">${pl.hand.map((c, i) => { const can = this.acts?.some((a) => a.card === c && (a.cost ?? 0) <= Math.max(0, this.g.mem(this.me))); return `<button class="card hc ${can ? 'can' : ''}" data-hand="${i}">${cardFace(c.def, { small: true })}</button>`; }).join('')}</div>` : '';
-    return `<section class="side ${mine ? 'me' : 'them'}">${mine ? '' : bar}<div class="zone">${breed}${field}</div>${mine ? bar : ''}${hand}</section>`;
+    const g = this.g; const active = g.active === pl && !g.winner;
+    const sec = `<button class="pile secpile" data-info="sec" data-p="${pl.idx}" aria-label="Security: ${pl.security.length}"><span class="secstack">${Array.from({ length: Math.min(5, pl.security.length) }, () => '<i></i>').join('')}</span><b>${pl.security.length}</b><small>Security</small></button>`;
+    const raising = `<div class="raising"><button class="pile eggpile" data-info="eggs" data-p="${pl.idx}" aria-label="Digi-Eggs: ${pl.eggs.length}"><i class="eggback ${pl.eggs.length ? '' : 'none'}"></i><b>${pl.eggs.length}</b></button>
+      <div class="breedslot">${pl.breeding ? this.stackHtml(pl.breeding, pl) : '<div class="slot empty"></div>'}</div><small>Raising area</small></div>`;
+    const deck = `<button class="pile deckpile" data-info="deck" data-p="${pl.idx}" aria-label="Deck: ${pl.deck.length}"><i class="cardback ${pl.deck.length ? '' : 'none'}"></i><b>${pl.deck.length}</b><small>Deck</small></button>`;
+    const trash = `<button class="pile trashpile" data-trash="${pl.idx}" aria-label="Trash: ${pl.trash.length}">${pl.trash.length ? `<span class="toptrash">${cardFace(pl.trash[pl.trash.length - 1].def, { small: true, showImg: true })}</span>` : '<i class="cardback none"></i>'}<b>${pl.trash.length}</b><small>Trash</small></button>`;
+    const strip = mine ? `<div class="strip">${sec}${raising}<span class="grow"></span>${deck}${trash}</div>` : `<div class="strip">${trash}${deck}<span class="grow"></span>${raising}${sec}</div>`;
+    const name = `<div class="who ${active ? 'active' : ''}"><b>${h(pl.name)}</b><span>✋ ${pl.hand.length}</span>${active ? `<em>${mine ? 'Your turn' : 'Their turn'}</em>` : ''}</div>`;
+    const field = `<div class="field" data-side="${mine ? 'me' : 'them'}">${pl.field.length ? pl.field.map((st) => this.stackHtml(st, pl)).join('') : '<div class="emptyf">Battle area</div>'}</div>`;
+    const hand = mine ? `<div class="hand">${pl.hand.map((c, i) => { const can = this.acts?.some((a) => a.card === c && (a.cost ?? 0) <= Math.max(0, this.g.mem(this.me))); return `<button class="card hc ${can ? 'can' : ''}" data-hand="${i}">${cardFace(c.def, { small: true })}</button>`; }).join('') || '<span class="hint">No cards in hand</span>'}</div>` : '';
+    return `<section class="side mat ${mine ? 'me' : 'them'} ${active ? 'active' : ''}"><i class="emblem"></i>${mine ? field + strip + name : name + strip + field}</section>${hand}`;
   }
   stackHtml(st, pl) {
     const g = this.g; const top = g.top(st).def;
@@ -159,8 +181,8 @@ export class GameView {
   }
   gaugeHtml() {
     const g = this.g; const m = g.memory; // + = player 0 (bottom) side
-    const cells = []; for (let v = 10; v >= -10; v--) cells.push(`<i class="${v === m ? 'on' : ''} ${v === 0 ? 'zero' : ''} ${v > 0 ? 'mine' : v < 0 ? 'theirs' : ''}">${Math.abs(v)}</i>`);
-    return `<div class="gauge" title="Memory"><span class="gl">${h(this.g.players[1].name)}</span><div class="cells">${cells.reverse().join('')}</div><span class="gl">${h(this.me.name)}</span></div>`;
+    const cells = []; for (let v = -10; v <= 10; v++) cells.push(`<i class="pip ${v === m ? 'on' : ''} ${v === 0 ? 'zero' : ''} ${v > 0 ? 'mine' : v < 0 ? 'theirs' : ''}">${Math.abs(v)}</i>`);
+    return `<div class="gauge2" title="Memory: ${m > 0 ? `${m} on ${h(this.g.players[0].name)}'s side` : m < 0 ? `${-m} on ${h(this.g.players[1].name)}'s side` : '0'}">${cells.join('')}</div>`;
   }
   render() {
     const board = $('.board', this.root); if (!board) return;
@@ -170,12 +192,17 @@ export class GameView {
     const steps = g.winner || at < 0 ? '' : `<div class="steps">${order.map((p, i) => `<span class="${i === at ? 'on' : i < at ? 'done' : ''}">${p[0].toUpperCase() + p.slice(1)}</span>`).join('')}</div>`;
     this.turnBanner();
     const myMove = this.acts && !this.o.watch;
+    const keep = {}; for (const el of board.querySelectorAll('.field, .hand')) keep[el.dataset.side || 'hand'] = el.scrollLeft;
+    const handEl = $('.hand', this.root); if (handEl) keep.hand = handEl.scrollLeft;
     board.innerHTML = `${this.sideHtml(g.players[1], false)}
       <div class="mid">${this.gaugeHtml()}<div class="phase">${phase}${myMove ? ` · <b>${g.mem(this.me)} memory</b>` : ''}</div>${steps}</div>
       ${this.sideHtml(this.me, !this.o.watch)}`;
+    for (const el of board.querySelectorAll('.field')) if (keep[el.dataset.side]) el.scrollLeft = keep[el.dataset.side];
+    const h2 = $('.hand', board); if (h2 && keep.hand) h2.scrollLeft = keep.hand;
+    const onlyPass = myMove && !this.acts.some((a) => a.type !== 'pass' && (a.cost ?? 0) <= Math.max(0, g.mem(this.me)));
     const btns = $('.controls .btns', this.root);
     if (this.o.watch) btns.innerHTML = `<button class="btn ghost" data-ui="pause">${this.paused ? '▶ Play' : '⏸ Pause'}</button>${this.paused ? '<button class="btn ghost" data-ui="step">Next ›</button>' : ''}<button class="btn ghost" data-ui="speed">${this.speed <= 300 ? 'Fast' : this.speed >= 1200 ? 'Slow' : 'Normal'}</button><button class="btn ghost" data-ui="log">Log</button><button class="btn ghost" data-ui="menu">☰</button>`;
-    else btns.innerHTML = `${myMove ? `<button class="btn go" data-ui="pass">Pass <small>(opp. gets 3)</small></button>` : `<span class="hint wait">${g.winner ? '' : `${h(g.active.name)} is thinking…`}</span>`}<button class="btn ghost" data-ui="log">Log</button><button class="btn ghost" data-ui="menu">☰</button>`;
+    else btns.innerHTML = `${myMove ? `<button class="btn go ${onlyPass ? 'nudge' : ''}" data-ui="pass">Pass <small>(opp. gets 3)</small></button>` : `<span class="hint wait">${g.winner ? '' : `${h(g.active.name)} is thinking<i class="dots"><b>.</b><b>.</b><b>.</b></i>`}</span>`}<button class="btn ghost" data-ui="log">Log</button><button class="btn ghost" data-ui="menu">☰</button>`;
     if (this.lastFx) setTimeout(() => { this.lastFx = null; }, 600);
   }
   // A banner across the board when the turn changes ("Your turn" / "Opponent's turn").
@@ -202,6 +229,8 @@ export class GameView {
       if (getSettings().confirmPass && left > 0) { const ok = await this.ask(`<p>Pass with ${left} memory left? Your opponent starts with 3.</p>`, [['y', 'Pass', 'go'], ['n', 'Keep playing', 'ghost']]); if (ok !== 'y') return; }
       return this.resolveAction({ type: 'pass' });
     }
+    const info = e.target.closest('[data-info]');
+    if (info) { const pl = g.players[+info.dataset.p]; const k = info.dataset.info; return toast(k === 'sec' ? `${pl.name}: ${pl.security.length} security card${pl.security.length === 1 ? '' : 's'}` : k === 'deck' ? `${pl.name}: ${pl.deck.length} cards left in the deck` : `${pl.name}: ${pl.eggs.length} Digi-Egg${pl.eggs.length === 1 ? '' : 's'} left`); }
     const tr = e.target.closest('[data-trash]'); if (tr) { const pl = g.players[+tr.dataset.trash]; return sheet(`<h3>${h(pl.name)}'s trash</h3><div class="cardrow wrap">${pl.trash.map((c) => `<div class="card">${cardFace(c.def, { small: true })}</div>`).join('') || '<p class="hint">Empty.</p>'}</div>`); }
     const hc = e.target.closest('[data-hand]');
     if (hc) {
@@ -284,6 +313,7 @@ export class GameView {
   async end() {
     const g = this.g; if (this.closed) return;
     const won = g.winner === this.me && !this.o.watch;
+    if (won) this.celebrate();
     const title = this.o.watch ? `${h(g.winner?.name || 'Nobody')} wins` : won ? 'You win!' : g.winner ? `${h(g.winner.name)} wins` : 'Draw';
     const r = await this.ask(`<h2 class="center">${title}</h2><p class="center hint">${h(g.reason || '')} · ${g.turn} turns</p>${this.summary()}`, [['again', this.o.watch ? 'Watch again' : 'Rematch', 'go'], ['log', 'See the log', 'ghost'], ['home', 'Home', 'ghost']]);
     if (r === 'again') this.o.onAgain?.();

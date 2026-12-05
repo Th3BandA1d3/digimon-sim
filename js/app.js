@@ -15,7 +15,8 @@ import { applyTheme, themeMode, CUSTOM_DEFAULT, CUSTOM_PRESETS, validHex } from 
 import { devScreen, devUnlock } from './ui/devui.js';
 
 const app = $('#app');
-applyTheme(getSettings());
+function applyPrefs(s = getSettings()) { applyTheme(s); const r = document.documentElement; r.dataset.mat = s.playmat || 'duel'; r.dataset.motion = s.motion === false ? 'off' : 'on'; }
+applyPrefs();
 const screens = {};
 export function go(name, arg) { window.scrollTo(0, 0); app.onclick = null; (screens[name] || screens.home)(arg); }
 
@@ -277,6 +278,9 @@ screens.settings = () => {
     <label class="field">Your name<input name="name" value="${h(s.name)}"></label>
     <label class="field">AI speed<select name="aiSpeed">${[[300, 'Fast'], [650, 'Normal'], [1200, 'Slow']].map(([v, l]) => `<option value="${v}" ${+s.aiSpeed === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
     <label class="check"><input type="checkbox" name="showImages" ${s.showImages ? 'checked' : ''}> Show card images (from DigimonCard.io)</label>
+    <label class="field">Playmat<select name="playmat">${[['duel', 'Duel (orange and blue halves)'], ['theme', 'Match my theme'], ['plain', 'Plain']].map(([v, l]) => `<option value="${v}" ${(s.playmat || 'duel') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    <label class="check"><input type="checkbox" name="haptics" ${s.haptics !== false ? 'checked' : ''}> Vibrate on attacks, security checks and wins</label>
+    <label class="check"><input type="checkbox" name="motion" ${s.motion !== false ? 'checked' : ''}> Animations</label>
     <label class="check"><input type="checkbox" name="confirmPass" ${s.confirmPass ? 'checked' : ''}> Ask before passing with memory left</label>
     <label class="field">AI cards with text the game can't do<select name="aiManual"><option value="notice" ${s.aiManual === 'notice' ? 'selected' : ''}>Tell me</option><option value="skip" ${s.aiManual === 'skip' ? 'selected' : ''}>Skip quietly</option></select></label>
     <div class="acts"><button class="btn go" data-k="save">Save</button></div>
@@ -297,8 +301,8 @@ screens.settings = () => {
     if (k === 'devlock') { lockDev(); toast('Dev menu locked'); return go('settings'); }
     if (k === 'save') {
       const v = (n) => $(`[name=${n}]`, app);
-      saveSettings({ ...getSettings(), name: v('name').value.trim() || 'You', aiSpeed: +v('aiSpeed').value, showImages: v('showImages').checked, confirmPass: v('confirmPass').checked, aiManual: v('aiManual').value });
-      toast('Saved'); go('home');
+      saveSettings({ ...getSettings(), name: v('name').value.trim() || 'You', aiSpeed: +v('aiSpeed').value, showImages: v('showImages').checked, playmat: v('playmat').value, haptics: v('haptics').checked, motion: v('motion').checked, confirmPass: v('confirmPass').checked, aiManual: v('aiManual').value });
+      applyPrefs(); toast('Saved'); go('home');
     }
   };
 };

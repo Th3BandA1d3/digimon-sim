@@ -28,6 +28,9 @@ export const DEFAULT_SETTINGS = {
   aiManual: 'notice',    // 'notice' | 'skip': manual steps from AI cards
   confirmPass: true,
   tips: true,
+  haptics: true,          // short vibrations on attacks, security checks and wins (phones)
+  playmat: 'duel',        // 'duel' (orange/blue halves) | 'theme' (theme colours) | 'plain'
+  motion: true,           // animations (off = reduce motion)
   theme: 'dark',         // 'dark' | 'light' | 'custom' (customTheme: { accent, bg, panel, ink }) — see js/theme.js
 };
 export function getSettings() { return { ...DEFAULT_SETTINGS, ...read(SETTINGS, {}) }; }
