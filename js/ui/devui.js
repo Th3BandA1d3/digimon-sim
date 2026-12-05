@@ -2,15 +2,21 @@
 // keyword status, wording tips, and sending fixes to Claude as GitHub issues.
 import { $, $$, h, toast, sheet, download } from './dom.js';
 import { parseEffectText, parseText, KEYWORDS } from '../cards.js';
-import { APP_VERSION, devOn, setDev, checkDevCode, listFound, saveFound, localFixes, saveLocalFixes, upsertFix, normRule, fixFor, setPreviewFix, wildcardFix, exportBundle,
+import { APP_VERSION, devOn, devUnlocked, lockDev, setDev, checkDevCode, listFound, saveFound, localFixes, saveLocalFixes, upsertFix, normRule, fixFor, setPreviewFix, wildcardFix, exportBundle,
   TEMPLATES, TIMINGS, CONDITIONS, REPO, ghToken, setGhToken, sendFixToClaude, manualIssueUrl, sentStatus } from '../devfixes.js';
 import { explainEffect } from './explain.js';
 
-export async function devUnlock(onDone) {
-  const s = sheet('<h3>Developer mode</h3><form><label class="field">Passcode<input name="c" type="password" autocomplete="off"></label><div class="acts"><button class="btn go">Unlock</button></div></form>');
+// Dev login (from Settings: tap the version number seven times). Same passcode and behaviour as Commander Realms:
+// the menu stays open until the app is closed, then needs the passcode again.
+export function devUnlock(onDone, onCancel) {
+  let done = false;
+  const s = sheet(`<h3>Developer</h3><p class="hint">Enter the dev passcode${devOn() ? ' to open the Dev menu (it locks again when the app is reopened)' : ' to turn on the Dev menu on this device'}.</p>
+    <form><input name="c" type="password" autocomplete="off" placeholder="Passcode"><div class="acts"><button class="btn go">Unlock</button></div></form>`, { onClose: () => { if (!done) onCancel?.(); } });
+  const inp = s.el.querySelector('[name=c]'); setTimeout(() => inp?.focus(), 250);
   s.el.querySelector('form').onsubmit = async (e) => {
     e.preventDefault();
-    if (await checkDevCode(new FormData(e.target).get('c'))) { setDev(true); s.close(); toast('Developer mode on'); onDone?.(); } else toast('Wrong passcode');
+    if (!(await checkDevCode(inp.value))) { toast('Wrong passcode'); inp.select(); return; }
+    done = true; setDev(true); s.close(); toast('Dev menu unlocked'); onDone?.();
   };
 }
 
@@ -138,6 +144,7 @@ const SYNTAX = [
 ];
 
 export function devScreen(app, go) {
+  if (!devUnlocked()) { app.innerHTML = '<div class="screen"><p class="hint center">The Dev menu is locked.</p></div>'; devUnlock(() => devScreen(app, go), () => go('home')); return; }
   const state = { tab: 'found', q: '', todo: true };
   const render = () => {
     const found = listFound(); const fixes = localFixes();
@@ -159,7 +166,7 @@ export function devScreen(app, go) {
       body = `<p class="hint">Saving a fix with a note for Claude sends it as a GitHub issue on ${h(REPO)}. Without a token, GitHub opens with it filled in and you tap Submit.</p>
         <label class="field">GitHub token <small>(fine-grained, this repo only, Issues: read and write — kept on this device)</small><input name="tok" type="password" value="${h(ghToken())}" placeholder="github_pat_…"></label>
         <div class="acts"><button class="btn ghost" data-k="tok">Save token</button><button class="btn ghost" data-k="json">Download all fixes (JSON)</button><button class="btn ghost" data-k="copy">Copy all fixes for Claude</button></div>
-        <h4>Developer mode</h4><div class="acts"><button class="btn ghost danger" data-k="lock">Turn off developer mode</button></div><p class="hint">App ${APP_VERSION}</p>`;
+        <h4>Developer mode</h4><p class="hint">The Dev menu locks every time the app is reopened; enter the passcode again to come back.</p><div class="acts"><button class="btn ghost" data-k="relock">Lock now</button><button class="btn ghost danger" data-k="lock">Turn off Dev menu on this device</button></div><p class="hint">App ${APP_VERSION}</p>`;
     }
     app.innerHTML = `<div class="screen"><div class="bar"><button class="icon" data-k="back">←</button><h2>Dev</h2><span></span></div>
       <div class="tabs">${[['found', 'Found'], ['fixes', `Fixes (${fixes.length})`], ['keywords', 'Keywords'], ['syntax', 'Syntax'], ['send', 'Send']].map(([k, l]) => `<button class="${state.tab === k ? 'on' : ''}" data-tab="${k}">${l}</button>`).join('')}</div>${body}</div>`;
@@ -173,7 +180,8 @@ export function devScreen(app, go) {
     if (k === 'tok') { setGhToken($('[name=tok]', app).value); toast('Saved'); return render(); }
     if (k === 'json') return download('digimon-sim-fixes.json', JSON.stringify(exportBundle(), null, 1), 'application/json');
     if (k === 'copy') { try { await navigator.clipboard.writeText(JSON.stringify(exportBundle(), null, 1)); toast('Copied'); } catch { toast('Copy not allowed — use Download'); } return; }
-    if (k === 'lock') { setDev(false); return go('home'); }
+    if (k === 'lock') { setDev(false); toast('Dev menu turned off'); return go('settings'); }
+    if (k === 'relock') { lockDev(); toast('Dev menu locked'); return go('home'); }
     const li = e.target.closest('[data-i]'); if (li) { const f = listFound()[+li.dataset.i]; const card = f.cards[0]; return fixEditor(f.text.replace(/^\(inherited\) /, ''), { card, id: f.ids?.[card], full: f.full?.[card] }, render); }
     const ed = e.target.closest('[data-edit]'); if (ed) { const f = localFixes()[+ed.dataset.edit]; return fixEditor(f.match, f, render); }
     const tg = e.target.closest('[data-tog]'); if (tg) { const l = localFixes(); const f = l[+tg.dataset.tog]; f.enabled = f.enabled === false; saveLocalFixes(l); return render(); }

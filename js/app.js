@@ -9,10 +9,12 @@ import { STARTER_DECKS } from './data/starters.js';
 import { Game } from './engine.js';
 import { AIController, GoldfishController } from './ai.js';
 import { GameView, HumanController, cardFace, cardDetails } from './ui/board.js';
-import { devOn, APP_VERSION, recordFound } from './devfixes.js';
+import { devOn, devUnlocked, lockDev, APP_VERSION, recordFound } from './devfixes.js';
+import { applyTheme, themeMode, CUSTOM_DEFAULT, CUSTOM_PRESETS, validHex } from './theme.js';
 import { devScreen, devUnlock } from './ui/devui.js';
 
 const app = $('#app');
+applyTheme(getSettings());
 const screens = {};
 export function go(name, arg) { window.scrollTo(0, 0); app.onclick = null; (screens[name] || screens.home)(arg); }
 
@@ -67,7 +69,7 @@ screens.home = () => {
       <button class="btn big ghost" data-go="decks">🗂 My decks</button>
       <button class="btn big ghost" data-go="learn">📘 Learn to play</button>
       <button class="btn big ghost" data-go="settings">⚙ Settings</button>
-      ${devOn() ? '<button class="btn big ghost" data-go="dev">🛠 Dev</button>' : ''}
+      ${devUnlocked() ? '<button class="btn big ghost devbtn" data-go="dev">🛠 Dev <small>until you close the app</small></button>' : ''}
     </div>
     ${recs.length ? `<p class="hint center">Record: ${w} won · ${recs.length - w} lost</p>` : ''}
     <p class="hint center small">Unofficial fan-made practice tool, free and non-commercial. Not affiliated with or endorsed by Bandai. Digimon and the Digimon Card Game are trademarks of their owners. Card data and images: DigimonCard.io.</p></div>`;
@@ -267,7 +269,7 @@ screens.learn = () => {
 
 // ---------- settings ----------
 screens.settings = () => {
-  const s = getSettings(); let taps = 0;
+  const s = getSettings(); let taps = 0; let tapT = 0;
   app.innerHTML = `<div class="screen"><div class="bar"><button class="icon" data-k="back">←</button><h2>Settings</h2><span></span></div>
     <label class="field">Your name<input name="name" value="${h(s.name)}"></label>
     <label class="field">AI speed<select name="aiSpeed">${[[300, 'Fast'], [650, 'Normal'], [1200, 'Slow']].map(([v, l]) => `<option value="${v}" ${+s.aiSpeed === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
@@ -275,18 +277,57 @@ screens.settings = () => {
     <label class="check"><input type="checkbox" name="confirmPass" ${s.confirmPass ? 'checked' : ''}> Ask before passing with memory left</label>
     <label class="field">AI cards with text the game can't do<select name="aiManual"><option value="notice" ${s.aiManual === 'notice' ? 'selected' : ''}>Tell me</option><option value="skip" ${s.aiManual === 'skip' ? 'selected' : ''}>Skip quietly</option></select></label>
     <div class="acts"><button class="btn go" data-k="save">Save</button></div>
+    ${themePickerHtml(s)}
+    ${devOn() ? `<div class="devlock"><b>🛠 Developer</b><p class="hint">${devUnlocked() ? 'The Dev menu is open until you close the app.' : 'The Dev menu is locked. Tap below and enter the passcode to open it.'}</p><div class="acts">${devUnlocked() ? '<button class="btn ghost" data-k="devopen">Open Dev menu</button><button class="btn ghost" data-k="devlock">Lock now</button>' : '<button class="btn ghost" data-k="devlogin">Log in to Dev</button>'}</div></div>` : ''}
     <p class="hint center ver">Version ${APP_VERSION}</p></div>`;
+  bindThemePicker($('.themepick', app));
   app.onclick = (e) => {
     const k = e.target.closest('[data-k]')?.dataset.k;
     if (k === 'back') return go('home');
-    if (e.target.closest('.ver') && ++taps >= 7) { taps = 0; return devUnlock(() => go('dev')); }
+    if (e.target.closest('.ver')) {
+      const now = Date.now(); taps = now - tapT < 800 ? taps + 1 : 1; tapT = now;
+      if (taps >= 7) { taps = 0; if (devUnlocked()) { lockDev(); toast('Dev menu locked'); return go('home'); } return devUnlock(() => go('dev')); }
+      return;
+    }
+    if (k === 'devopen') return go('dev');
+    if (k === 'devlogin') return devUnlock(() => go('dev'));
+    if (k === 'devlock') { lockDev(); toast('Dev menu locked'); return go('settings'); }
     if (k === 'save') {
       const v = (n) => $(`[name=${n}]`, app);
-      saveSettings({ ...s, name: v('name').value.trim() || 'You', aiSpeed: +v('aiSpeed').value, showImages: v('showImages').checked, confirmPass: v('confirmPass').checked, aiManual: v('aiManual').value });
+      saveSettings({ ...getSettings(), name: v('name').value.trim() || 'You', aiSpeed: +v('aiSpeed').value, showImages: v('showImages').checked, confirmPass: v('confirmPass').checked, aiManual: v('aiManual').value });
       toast('Saved'); go('home');
     }
   };
 };
 screens.dev = () => (devOn() ? devScreen(app, go) : go('home'));
+
+// ---------- theme: dark / light / custom (changes apply and save straight away, as in Commander Realms) ----------
+function themePickerHtml(s) {
+  const mode = themeMode(s);
+  const c = { ...CUSTOM_DEFAULT, ...(s.customTheme || {}) };
+  const card = (v, l, extra = '') => `<label class="themecard"><input type="radio" name="theme" value="${v}" ${mode === v ? 'checked' : ''}><span class="tprev ${v}" ${extra}><i></i><i></i><b></b></span>${l}</label>`;
+  const pick = (k, l) => `<label>${l}<input type="color" data-c="${k}" value="${h(c[k])}"></label>`;
+  return `<div class="field themepick">Theme
+    <div class="themecards">${card('dark', 'Dark')}${card('light', 'Light')}${card('custom', 'Custom', `style="--cbg:${h(c.bg)};--cpanel:${h(c.panel)};--caccent:${h(c.accent)}"`)}</div>
+    ${mode === 'custom' ? `<div class="customcolors">${pick('accent', 'Accent')}${pick('bg', 'Background')}${pick('panel', 'Panels')}${pick('ink', 'Text')}</div>
+      <div class="presets">${CUSTOM_PRESETS.map((p, i) => `<button type="button" data-preset="${i}"><i style="background:${p.accent}"></i>${h(p.name)}</button>`).join('')}</div>
+      <p class="hint">Pick four colours (or a preset); the rest of the look is worked out from them, and text stays readable.</p>` : ''}
+  </div>`;
+}
+function bindThemePicker(el) {
+  if (!el) return;
+  let settings = getSettings();
+  const commit = (rerender) => {
+    saveSettings(settings); applyTheme(settings);
+    if (rerender) { const fresh = document.createElement('div'); fresh.innerHTML = themePickerHtml(settings); el.replaceWith(fresh.firstElementChild); bindThemePicker($('.themepick', app)); }
+  };
+  el.querySelectorAll('input[name=theme]').forEach((r) => (r.onchange = () => { settings = { ...settings, theme: r.value }; commit(true); }));
+  el.querySelectorAll('[data-c]').forEach((inp) => (inp.oninput = () => {
+    const v = validHex(inp.value); if (!v) return;
+    settings = { ...settings, customTheme: { ...CUSTOM_DEFAULT, ...(settings.customTheme || {}), [inp.dataset.c]: v } }; commit(false);
+    const prev = el.querySelector('.tprev.custom'); if (prev) prev.style.setProperty(`--c${inp.dataset.c}`, v);
+  }));
+  el.querySelectorAll('[data-preset]').forEach((b) => (b.onclick = () => { const { name, ...p } = CUSTOM_PRESETS[+b.dataset.preset]; settings = { ...settings, customTheme: p }; commit(true); toast(`${name} theme`); }));
+}
 
 go(location.hash.slice(1) || 'home');

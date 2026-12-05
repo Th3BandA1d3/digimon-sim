@@ -28,6 +28,7 @@ export const DEFAULT_SETTINGS = {
   aiManual: 'notice',    // 'notice' | 'skip': manual steps from AI cards
   confirmPass: true,
   tips: true,
+  theme: 'dark',         // 'dark' | 'light' | 'custom' (customTheme: { accent, bg, panel, ink }) — see js/theme.js
 };
 export function getSettings() { return { ...DEFAULT_SETTINGS, ...read(SETTINGS, {}) }; }
 export function saveSettings(s) { write(SETTINGS, s); }

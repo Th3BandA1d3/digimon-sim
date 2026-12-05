@@ -2,18 +2,20 @@
 :root {
   --bg: #08131f; --panel: #0f2133; --panel2: #15304a; --line: #24465f;
   --ink: #e7f2fb; --muted: #8fa9bd; --accent: #2fd4ff; --accent2: #ffb43a; --danger: #e0574e; --ok: #5fd08a;
+  /* Theme surfaces (dark). Light and custom themes override these; see "themes" at the end and js/theme.js. */
+  --accent-ink: #03202c; --accent-dim: #1aa9d6; --tint: 255 255 255; --bg-glow: #0f2a44; --warn: #f0b36a; --soft-ink: #cfe3f1;
   --r: 12px; --safe-b: env(safe-area-inset-bottom, 0px); --safe-t: env(safe-area-inset-top, 0px);
   --cw: 62px; --ch: 86px;
   color-scheme: dark;
 }
 * { box-sizing: border-box; min-width: 0; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font: 15px/1.45 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; overscroll-behavior: none; }
-body { background: radial-gradient(120% 70% at 50% 0%, #0f2a44 0%, var(--bg) 70%) fixed; }
+body { background: radial-gradient(120% 70% at 50% 0%, var(--bg-glow) 0%, var(--bg) 70%) fixed; }
 button, input, select, textarea { font: inherit; color: inherit; }
 h1, h2, h3 { margin: 0 0 .4em; line-height: 1.15; letter-spacing: .01em; }
 h4 { margin: 1em 0 .4em; color: var(--muted); font-weight: 600; font-size: 13px; }
 .boot { text-align: center; margin-top: 40vh; color: var(--muted); }
-code { background: #ffffff14; padding: 1px 4px; border-radius: 4px; font-size: 13px; }
+code { background: rgb(var(--tint) / .08); padding: 1px 4px; border-radius: 4px; font-size: 13px; }
 
 /* ---------- generic ---------- */
 .screen { max-width: 760px; margin: 0 auto; padding: calc(var(--safe-t) + 8px) 16px calc(var(--safe-b) + 40px); }
@@ -21,7 +23,8 @@ code { background: #ffffff14; padding: 1px 4px; border-radius: 4px; font-size: 1
 .bar h2 { text-align: center; font-size: 20px; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .icon { width: 44px; height: 44px; border-radius: 50%; border: 0; background: transparent; font-size: 22px; cursor: pointer; }
 .btn { min-height: 44px; padding: 10px 16px; border-radius: var(--r); border: 1px solid var(--line); background: var(--panel2); cursor: pointer; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
-.btn.go { background: linear-gradient(180deg, #5fe3ff, #1aa9d6); color: #03202c; border-color: #1590b8; }
+.btn.go { background: linear-gradient(180deg, var(--accent), var(--accent-dim)); color: var(--accent-ink); border-color: var(--accent-dim); }
+.btn:focus-visible, .icon:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .btn.ghost { background: var(--panel); }
 .btn.danger, .btn.ghost.danger { color: var(--danger); border-color: #6a2c2c; }
 .btn.big { min-height: 56px; font-size: 17px; width: 100%; }
@@ -34,8 +37,8 @@ code { background: #ffffff14; padding: 1px 4px; border-radius: 4px; font-size: 1
 .hint.small { font-size: 11px; }
 .center { text-align: center; }
 .ok { color: var(--ok); }
-.warnline { color: #f0b36a; font-size: 13px; }
-.warns { color: #f0b36a; font-size: 13px; padding-left: 18px; }
+.warnline { color: var(--warn); font-size: 13px; }
+.warns { color: var(--warn); font-size: 13px; padding-left: 18px; }
 input, select, textarea { width: 100%; min-height: 44px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 10px 12px; font-size: 16px; }
 textarea { font: 15px/1.4 ui-monospace, Menlo, monospace; resize: vertical; }
 .field { display: block; margin: 12px 0; color: var(--muted); font-size: 13px; }
@@ -84,7 +87,7 @@ textarea { font: 15px/1.4 ui-monospace, Menlo, monospace; resize: vertical; }
 .card.missing { width: var(--cw); height: var(--ch); border: 1px dashed var(--line); border-radius: 7px; font-size: 10px; padding: 4px; color: var(--muted); }
 .detail .dimg { display: flex; justify-content: center; margin-bottom: 10px; }
 .detail h3 small { color: var(--muted); font-weight: 400; font-size: 13px; }
-.ctext { background: #ffffff0d; border-radius: 8px; padding: 8px 10px; font-size: 14px; }
+.ctext { background: rgb(var(--tint) / .05); border-radius: 8px; padding: 8px 10px; font-size: 14px; }
 .ctext.inh { border-left: 3px solid var(--accent); }
 .tile { display: flex; align-items: center; gap: 10px; text-align: left; }
 .tile small { display: block; color: var(--muted); font-weight: 400; }
@@ -118,8 +121,8 @@ textarea { font: 15px/1.4 ui-monospace, Menlo, monospace; resize: vertical; }
 .gauge { display: flex; align-items: center; gap: 6px; width: 100%; }
 .gauge .gl { font-size: 10px; color: var(--muted); max-width: 64px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gauge .cells { flex: 1; display: grid; grid-template-columns: repeat(21, 1fr); gap: 2px; }
-.gauge i { font-style: normal; font-size: 9px; text-align: center; border-radius: 4px; padding: 2px 0; background: #ffffff0c; color: var(--muted); }
-.gauge i.mine { background: #2fd4ff22; } .gauge i.theirs { background: #ff6a4a22; } .gauge i.zero { background: #ffffff22; }
+.gauge i { font-style: normal; font-size: 9px; text-align: center; border-radius: 4px; padding: 2px 0; background: rgb(var(--tint) / .05); color: var(--muted); }
+.gauge i.mine { background: color-mix(in srgb, var(--accent) 14%, transparent); } .gauge i.theirs { background: #ff6a4a22; } .gauge i.zero { background: rgb(var(--tint) / .14); }
 .gauge i.on { background: var(--accent2); color: #2a1700; font-weight: 800; transform: scale(1.25); }
 .phase { font-size: 12px; color: var(--muted); }
 .controls { border-top: 1px solid var(--line); background: var(--panel); padding: 6px 8px calc(var(--safe-b) + 6px); }
@@ -142,18 +145,82 @@ textarea { font: 15px/1.4 ui-monospace, Menlo, monospace; resize: vertical; }
 /* ---------- dev ---------- */
 .tabs { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 10px; }
 .tabs button { flex: 1; min-height: 38px; border: 1px solid var(--line); background: var(--panel); border-radius: 10px; cursor: pointer; }
-.tabs button.on { background: var(--accent); color: #03202c; font-weight: 700; }
+.tabs button.on { background: var(--accent); color: var(--accent-ink); font-weight: 700; }
 .devlist { list-style: none; padding: 0; margin: 0; }
 .devlist li { padding: 10px; border: 1px solid var(--line); border-radius: 10px; margin: 6px 0; background: var(--panel); cursor: pointer; position: relative; }
 .devlist small { color: var(--muted); display: block; }
-.tag { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 6px; margin-top: 4px; background: #ffffff14; }
-.tag.ok { color: var(--ok); } .tag.todo { color: #f0b36a; } .tag.mine { color: var(--accent); }
+.tag { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 6px; margin-top: 4px; background: rgb(var(--tint) / .08); }
+.tag.ok { color: var(--ok); } .tag.todo { color: var(--warn); } .tag.mine { color: var(--accent); }
 .devfilter { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .devcheck { list-style: none; padding: 0; font-size: 13px; }
 .devcheck .explain { font-size: 12px; opacity: .85; margin: 2px 0 4px 14px; }
-.devorig { background: #ffffff0d; border-radius: 10px; padding: 8px 10px; }
+.devorig { background: rgb(var(--tint) / .05); border-radius: 10px; padding: 8px 10px; }
 .devorig small { color: var(--muted); } .devorig p { margin: 4px 0; }
 .simlink { font-size: 12px; }
 .builder { border: 1px solid var(--line); border-radius: 10px; padding: 8px; margin: 8px 0; }
 .brow { display: flex; gap: 6px; margin: 6px 0; }
-dl.syntax dt { font-weight: 700; margin-top: 10px; } dl.syntax dd { margin: 2px 0 0; font-size: 14px; color: #cfe3f1; }
+dl.syntax dt { font-weight: 700; margin-top: 10px; } dl.syntax dd { margin: 2px 0 0; font-size: 14px; color: var(--soft-ink); }
+
+/* ---------- themes: light and custom (same system as Commander Realms) ----------
+   Dark is the :root default. Light swaps the surfaces and uses a deeper blue accent.
+   Custom sets these same variables from Settings (js/theme.js). */
+:root[data-theme=light] {
+  --bg: #eef5fc; --panel: #ffffff; --panel2: #e6f0fa; --line: #c3d6e8;
+  --ink: #12202e; --muted: #576b7e; --accent: #0b8fd0; --accent2: #e08a00; --danger: #cf3f35; --ok: #24914a;
+  --accent-ink: #ffffff; --accent-dim: #0a6fa8; --tint: 20 50 100; --bg-glow: #d6ebfb; --warn: #b0621a; --soft-ink: #24384c;
+  color-scheme: light;
+}
+:root[data-theme=light] .lastlog.combat, :root[data-theme=light] .log li.combat { color: #b3591a; }
+:root[data-theme=light] .lastlog.delete, :root[data-theme=light] .log li.delete { color: #b8392c; }
+:root[data-theme=light] .face { border-color: #0003; box-shadow: 0 2px 6px #0003; }
+:root[data-theme=light] .stack .kws { color: #bff0ff; }
+
+/* Theme picker in Settings */
+.themepick { display: grid; gap: 8px; margin-top: 6px; }
+.themecards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.themecard { position: relative; border: 2px solid var(--line); border-radius: 12px; padding: 8px; cursor: pointer; display: grid; gap: 6px; text-align: center; font-size: 13px; font-weight: 600; background: var(--panel); color: var(--ink); }
+/* The radio sits inside its card at zero size: a full-width hidden input makes the page wider than the phone. */
+.themecard input { position: absolute; inset: 0; width: 0; height: 0; min-height: 0; margin: 0; opacity: 0; pointer-events: none; }
+.themecard:has(input:checked) { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent); }
+.themecard .tprev { height: 46px; border-radius: 8px; display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 6px; }
+.themecard .tprev i { border-radius: 4px; }
+.themecard .tprev b { grid-column: 1 / -1; height: 10px; border-radius: 4px; }
+.tprev.dark { background: #08131f; } .tprev.dark i { background: #15304a; } .tprev.dark b { background: #2fd4ff; }
+.tprev.light { background: #eef5fc; } .tprev.light i { background: #fff; box-shadow: 0 0 0 1px #c3d6e8; } .tprev.light b { background: #0b8fd0; }
+.tprev.custom { background: var(--cbg, #222); } .tprev.custom i { background: var(--cpanel, #444); } .tprev.custom b { background: var(--caccent, #2fd4ff); }
+.customcolors { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; }
+.customcolors label { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; color: var(--muted); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; }
+.customcolors input[type=color] { width: 40px; height: 30px; min-height: 30px; border: 0; padding: 0; background: none; cursor: pointer; }
+.presets { display: flex; gap: 6px; flex-wrap: wrap; }
+.presets button { border: 1px solid var(--line); background: var(--panel2); border-radius: 999px; padding: 5px 10px; font-size: 12px; cursor: pointer; display: inline-flex; gap: 6px; align-items: center; }
+.presets button i { width: 12px; height: 12px; border-radius: 50%; }
+
+/* Dev login */
+.devbtn small { display: block; font-size: 11px; }
+.devlock { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: var(--panel); margin: 10px 0; }
+
+/* ---------- battle polish (inspired by mobile card-game apps) ---------- */
+/* Phase steps: Unsuspend · Draw · Breeding · Main, current one lit. */
+.steps { display: flex; gap: 4px; justify-content: center; flex-wrap: wrap; font-size: 10px; }
+.steps span { padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+.steps span.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 700; }
+.steps span.done { opacity: .55; }
+/* Turn banner: slides across when the turn changes. */
+.turnbanner { position: fixed; left: 0; right: 0; top: 38%; z-index: 40; pointer-events: none; text-align: center; font-size: 26px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase;
+  padding: 14px 0; color: var(--accent-ink); background: linear-gradient(90deg, transparent, var(--accent) 20%, var(--accent) 80%, transparent); animation: banner 1.3s ease forwards; }
+.turnbanner.them { background: linear-gradient(90deg, transparent, #e0574e 20%, #e0574e 80%, transparent); color: #fff; }
+.turnbanner small { display: block; font-size: 12px; letter-spacing: .04em; font-weight: 600; opacity: .9; text-transform: none; }
+@keyframes banner { 0% { opacity: 0; transform: translateX(-30%); } 18% { opacity: 1; transform: none; } 75% { opacity: 1; transform: none; } 100% { opacity: 0; transform: translateX(30%); } }
+/* Digivolve burst: a ring of light over the new top card. */
+.stack.fx-digivolve::after { content: ''; position: absolute; inset: -10px; border-radius: 50%; pointer-events: none; background: radial-gradient(circle, color-mix(in srgb, var(--accent) 70%, #fff) 0%, transparent 65%); animation: burst .6s ease-out forwards; }
+@keyframes burst { 0% { opacity: .95; transform: scale(.4); } 100% { opacity: 0; transform: scale(1.6); } }
+.stack.fx-security .face, .stack.fx-delete .face { animation: shake .35s; }
+/* Battle history tabs */
+.logtabs { display: flex; gap: 4px; margin-bottom: 8px; }
+.logtabs button { flex: 1; min-height: 36px; border: 1px solid var(--line); background: var(--panel2); border-radius: 10px; cursor: pointer; }
+.logtabs button.on { background: var(--accent); color: var(--accent-ink); font-weight: 700; }
+.cardlog { list-style: none; padding: 0; margin: 0; font-size: 13px; }
+.cardlog li { display: flex; gap: 8px; align-items: baseline; padding: 6px 2px; border-bottom: 1px solid var(--line); }
+.cardlog li b { min-width: 0; flex: 1; } .cardlog li small { color: var(--muted); }
+.cardlog li.them b { color: var(--warn); }
+@media (prefers-reduced-motion: reduce) { .turnbanner { animation-duration: .01s; } .stack.fx-digivolve::after { display: none; } }

@@ -2,7 +2,7 @@
 // builder, and sending a fix to Claude as a GitHub issue. Safe to import in Node (no DOM).
 import { SHIPPED_FIXES } from './rulefixes.js';
 
-export const APP_VERSION = 'v3'; // keep in step with VERSION in sw.js
+export const APP_VERSION = 'v4'; // keep in step with VERSION in sw.js
 export const REPO = 'Th3BandA1d3/digimon-sim';
 const FIXES = 'digisim.dev.fixes.v1';
 const FOUND = 'digisim.dev.found.v1';
@@ -15,8 +15,17 @@ const store = () => { try { return typeof localStorage !== 'undefined' ? localSt
 const read = (k, d) => { try { return JSON.parse(store()?.getItem(k) || 'null') ?? d; } catch { return d; } };
 const write = (k, v) => { try { store()?.setItem(k, JSON.stringify(v)); } catch { /* storage full or blocked */ } };
 
+// Dev login, the same as Commander Realms:
+// devOn: developer mode is turned on for this device (Found keeps collecting text the game can't do).
+// devUnlocked: the passcode was entered since the app was opened (kept in sessionStorage, so reopening the app locks it).
+const SESSION = 'digisim.dev.session';
+const sess = () => { try { return typeof sessionStorage !== 'undefined' ? sessionStorage : null; } catch { return null; } };
 export const devOn = () => store()?.getItem(DEV) === '1';
-export function setDev(on) { if (on) store()?.setItem(DEV, '1'); else store()?.removeItem(DEV); }
+export const devUnlocked = () => devOn() && sess()?.getItem(SESSION) === '1';
+export function setDev(on) {
+  if (on) { store()?.setItem(DEV, '1'); sess()?.setItem(SESSION, '1'); } else { store()?.removeItem(DEV); sess()?.removeItem(SESSION); }
+}
+export function lockDev() { sess()?.removeItem(SESSION); }
 export async function checkDevCode(code) {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(code).trim()));
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('') === DEV_HASH;

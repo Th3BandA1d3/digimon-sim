@@ -165,15 +165,27 @@ export class GameView {
   render() {
     const board = $('.board', this.root); if (!board) return;
     const g = this.g;
-    const phase = g.winner ? `${h(g.winner.name)} wins` : `Turn ${g.turn} · ${h(g.active.name)} · ${h(g.phase || '')}`;
+    const phase = g.winner ? `${h(g.winner.name)} wins` : `Turn ${g.turn} · ${h(g.active.name)}`;
+    const order = ['unsuspend', 'draw', 'breeding', 'main']; const at = order.indexOf(g.phase);
+    const steps = g.winner || at < 0 ? '' : `<div class="steps">${order.map((p, i) => `<span class="${i === at ? 'on' : i < at ? 'done' : ''}">${p[0].toUpperCase() + p.slice(1)}</span>`).join('')}</div>`;
+    this.turnBanner();
     const myMove = this.acts && !this.o.watch;
     board.innerHTML = `${this.sideHtml(g.players[1], false)}
-      <div class="mid">${this.gaugeHtml()}<div class="phase">${phase}${myMove ? ` · <b>${g.mem(this.me)} memory</b>` : ''}</div></div>
+      <div class="mid">${this.gaugeHtml()}<div class="phase">${phase}${myMove ? ` · <b>${g.mem(this.me)} memory</b>` : ''}</div>${steps}</div>
       ${this.sideHtml(this.me, !this.o.watch)}`;
     const btns = $('.controls .btns', this.root);
     if (this.o.watch) btns.innerHTML = `<button class="btn ghost" data-ui="pause">${this.paused ? '▶ Play' : '⏸ Pause'}</button>${this.paused ? '<button class="btn ghost" data-ui="step">Next ›</button>' : ''}<button class="btn ghost" data-ui="speed">${this.speed <= 300 ? 'Fast' : this.speed >= 1200 ? 'Slow' : 'Normal'}</button><button class="btn ghost" data-ui="log">Log</button><button class="btn ghost" data-ui="menu">☰</button>`;
     else btns.innerHTML = `${myMove ? `<button class="btn go" data-ui="pass">Pass <small>(opp. gets 3)</small></button>` : `<span class="hint wait">${g.winner ? '' : `${h(g.active.name)} is thinking…`}</span>`}<button class="btn ghost" data-ui="log">Log</button><button class="btn ghost" data-ui="menu">☰</button>`;
     if (this.lastFx) setTimeout(() => { this.lastFx = null; }, 600);
+  }
+  // A banner across the board when the turn changes ("Your turn" / "Opponent's turn").
+  turnBanner() {
+    const g = this.g; if (g.winner || !g.turn || this.bannerTurn === g.turn) return;
+    this.bannerTurn = g.turn;
+    const mine = !this.o.watch && g.active === this.me;
+    const el = document.createElement('div'); el.className = `turnbanner ${mine || this.o.watch ? '' : 'them'}`;
+    el.innerHTML = `${mine ? 'Your turn' : `${h(g.active.name)}'s turn`}<small>Turn ${g.turn}</small>`;
+    document.body.appendChild(el); setTimeout(() => el.remove(), 1400);
   }
   findStack(uid) { return this.g.allStacks().find((s) => s.uid === uid) || this.g.players.map((p) => p.breeding).find((s) => s?.uid === uid); }
   async click(e) {
@@ -209,10 +221,22 @@ export class GameView {
       if (r && this.resolveAction) this.resolveAction(acts[+r]);
     }
   }
-  showLog() {
-    const lines = this.logLines.slice(-250).map((l) => `<li class="${l.kind || ''}">${h(l.m)}</li>`).join('');
-    const s = sheet(`<h3>Game log</h3><ol class="log">${lines}</ol>`, { tall: true });
-    const ol = $('.log', s.el); ol.scrollTop = ol.scrollHeight;
+  // Battle history with two views: every event (Play log) or just the cards each side put out (Card log).
+  showLog(tab = 'play') {
+    const names = this.g.players.map((p) => p.name);
+    const CARD = / (plays|digivolves .+ into|uses|hatches) (.+?)(?: for \d+| without paying the cost| from .+| \(.+\))?\.$/;
+    const cards = this.logLines.map((l) => {
+      const who = names.find((n) => l.m.startsWith(n + ' ')); if (!who) return null;
+      const m = CARD.exec(l.m.slice(who.length)); if (!m) return null;
+      const verb = m[1].startsWith('digivolves') ? 'digivolved' : m[1] === 'plays' ? 'played' : m[1] === 'uses' ? 'used' : 'hatched';
+      return { who, card: m[2], verb, t: l.t, them: who !== names[0] };
+    }).filter(Boolean);
+    const play = `<ol class="log">${this.logLines.slice(-250).map((l) => `<li class="${l.kind || ''}">${h(l.m)}</li>`).join('')}</ol>`;
+    const cl = cards.length ? `<ul class="cardlog">${cards.slice(-150).map((c) => `<li class="${c.them ? 'them' : ''}"><small>T${c.t}</small><b>${h(c.card)}</b><small>${h(c.who)} · ${c.verb}</small></li>`).join('')}</ul>` : '<p class="hint">No cards played yet.</p>';
+    const s = sheet(`<h3>Battle history</h3><div class="logtabs"><button data-lt="play" class="${tab === 'play' ? 'on' : ''}">Play log</button><button data-lt="cards" class="${tab === 'cards' ? 'on' : ''}">Card log (${cards.length})</button></div>${tab === 'play' ? play : cl}`, { tall: true });
+    s.el.querySelectorAll('[data-lt]').forEach((b) => (b.onclick = () => { if (b.dataset.lt === tab) return; s.close(); setTimeout(() => this.showLog(b.dataset.lt), 210); }));
+    const box = $('.log', s.el) || $('.cardlog', s.el); if (box) box.scrollTop = box.scrollHeight;
+    s.el.scrollTop = s.el.scrollHeight;
   }
   menu() {
     const g = this.g; const me = this.me;
