@@ -227,6 +227,54 @@ await test('same-name inherited effects, play-cost reductions, <Delay> Options, 
   await g.attack(a, atk, 'player'); assert.equal(g.top(def4).def.name, 'Blaster');
 });
 
+await test('DNA digivolution, trash DNA, Assembly, Fragment, Overclock, redirect, trash costs', async () => {
+  const g = newGame(); await g.start(); const [a, b] = g.players; g.active = a; g.turn = 5; g.setMem(a, 5); a.field = []; b.field = [];
+  const chim = card({ name: 'Chimera', level: 5, dp: 8000, colors: ['Purple'], traits: ['Composite'], main: '[On Deletion] You may DNA digivolve 1 of your [Mecha] in play and 1 [Chimera] in the trash into [Thousand] in the hand.' });
+  const mecha = card({ name: 'Mecha', level: 6, dp: 11000, colors: ['Black'], traits: ['Machine'] });
+  const thousand = card({ name: 'Thousand', level: 7, dp: 14000, colors: ['Black'], traits: ['Composite'], main: "[DNA Digivolve] [Chimera] + [Mecha]: Cost 0 [On Play] [When Digivolving] Delete 1 of your opponent's Digimon. Then, if DNA digivolving, by returning 1 of each Digimon card with different levels from your opponent's trash to the top of the deck, gain 1 memory for each card returned." });
+  for (const d of [chim, thousand]) assert.deepEqual(d.manual, [], d.name);
+  assert.deepEqual(thousand.dna, { a: 'Chimera', b: 'Mecha', cost: 0 });
+  const cs = g.newStack([g.inst(chim, a)], a); const ms = g.newStack([g.inst(mecha, a)], a); a.field.push(cs, ms);
+  const victim = place(g, b, 'DEMO-B02'); b.trash.push(g.inst(defOf('DEMO-B05'), b), g.inst(defOf('DEMO-B02'), b));
+  const t1 = g.inst(thousand, a); a.hand.push(t1);
+  const dna = g.legalActions(a).find((x) => x.type === 'dna'); assert.ok(dna, 'DNA action offered');
+  const m0 = g.mem(a); await g.doAction(a, dna);
+  assert.equal(a.field.length, 1); assert.equal(g.top(a.field[0]).def.name, 'Thousand'); assert.equal(a.field[0].cards.length, 3);
+  assert.ok(!b.field.includes(victim)); assert.equal(g.mem(a), m0 + 2, 'two levels returned from the trash → 2 memory');
+  // On Deletion DNA from the trash
+  a.field = []; const cs2 = g.newStack([g.inst(chim, a)], a); const ms2 = g.newStack([g.inst(mecha, a)], a); a.field.push(cs2, ms2); a.hand.push(g.inst(thousand, a));
+  await g.deleteStack(cs2, { effect: true });
+  assert.equal(g.top(ms2).def.name, 'Thousand', 'Mecha + Chimera from the trash became Thousand');
+  // Assembly
+  const big = card({ name: 'Assembler', level: 7, dp: 14000, playCost: 14, colors: ['Black'], main: '[Assembly -6] 3 [Composite]/[Ver.3] trait Digimon cards w/different levels' });
+  assert.deepEqual(big.manual, []); a.trash = [3, 4, 5].map((lv) => g.inst(card({ name: 'C' + lv, level: lv, dp: 1000, traits: ['Composite'] }), a));
+  const bc = g.inst(big, a); a.hand.push(bc); g.setMem(a, 10);
+  const asm = g.legalActions(a).find((x) => x.card === bc && x.reduce === 'assembly'); assert.equal(asm.cost, 8);
+  const ast = await g.doAction(a, asm); assert.equal(ast.cards.length, 4); assert.equal(a.trash.length, 0);
+  // Fragment
+  const frag = card({ name: 'Frag', level: 5, dp: 7000, main: "<Fragment <2>> (reminder)" }); assert.equal(frag.kw.fragment, 2);
+  const fs = g.newStack([g.inst(card({ name: 'x' }), a), g.inst(card({ name: 'y' }), a), g.inst(frag, a)], a); a.field.push(fs);
+  assert.equal(await g.deleteStack(fs, { effect: true }), false); assert.equal(fs.cards.length, 1);
+  // "By trashing 1 card with the [X] trait in your hand, <Draw 2>"
+  const giz = card({ name: 'Giz', level: 3, dp: 1000, main: '[On Play] By trashing 1 card with the [Composite] or [Wicked God] trait in your hand, <Draw 2>' });
+  assert.deepEqual(giz.manual, []);
+  a.hand = [g.inst(card({ name: 'Junk' }), a)]; const gz = g.inst(giz, a); a.hand.push(gz); const h0 = a.hand.length; await g.playFromHand(a, gz, 0);
+  assert.equal(a.hand.length, h0 - 1, 'no matching card to trash → no draw');
+  a.hand.push(g.inst(card({ name: 'Comp', traits: ['Composite'] }), a)); const gz2 = g.inst(giz, a); a.hand.push(gz2); const h1 = a.hand.length; await g.playFromHand(a, gz2, 0);
+  assert.equal(a.hand.length, h1 - 2 + 2, 'trashed the Composite card and drew 2');
+  // Overclock
+  const zeed = card({ name: 'Zeed', level: 7, dp: 16000, main: '<Overclock ([Composite] Trait)> (reminder)' }); assert.equal(zeed.kw.overclock, 'composite');
+  a.field = []; const zs = g.newStack([g.inst(zeed, a)], a); zs.enteredTurn = 0; const fod = g.newStack([g.inst(card({ name: 'Fod', level: 4, dp: 4000, traits: ['Composite'] }), a)], a); a.field.push(zs, fod);
+  b.field = []; const sec0 = b.security.length; await g.overclock(a);
+  assert.ok(!a.field.includes(fod)); assert.equal(b.security.length, sec0 - 1); assert.equal(zs.suspended, false, 'attacked without suspending');
+  // Redirect on the opponent's turn
+  const guard = card({ name: 'Guard', level: 6, dp: 11000, traits: ['Composite'], inherited: "[Opponent's Turn] [Once Per Turn] When any of your opponent's Digimon attack, you may change the attack target to 1 of your Digimon with the [Composite] or [Wicked God] trait." });
+  assert.deepEqual(guard.manual, []);
+  b.field = []; const gs = g.newStack([g.inst(guard, b), g.inst(card({ name: 'Top', level: 7, dp: 15000, traits: ['Composite'] }), b)], b); const other = g.newStack([g.inst(card({ name: 'Wall', level: 6, dp: 12000, traits: ['Composite'] }), b)], b); b.field.push(gs, other);
+  const atk = g.newStack([g.inst(card({ name: 'Hitter', level: 5, dp: 6000 }), a)], a); atk.enteredTurn = 0; a.field.push(atk); const s1 = b.security.length;
+  await g.attack(a, atk, 'player'); assert.equal(b.security.length, s1, 'attack went to a Digimon instead of the player');
+});
+
 await test('official starter decks: 54 cards (4 eggs + 50), max 4 copies, card numbers only', () => {
   const keys = new Set();
   for (const d of STARTER_DECKS) {

@@ -40,6 +40,9 @@ export class AIController {
         if (pl.field.filter((x) => g.isDigimon(x)).length >= 4) s -= 10;
       } else if (a.type === 'option') s = this.scoreOption(g, pl, a);
       else if (a.type === 'activate') s = 18;
+      else if (a.type === 'dna') s = 55; // two Digimon become a level 7: almost always worth it
+      else if (a.type === 'delay') s = 16;
+      if (a.type === 'play' && a.reduce) s += 6;
       if (a.type !== 'pass' && a.type !== 'attack') {
         if (after >= 0) s += 6;
         else if (after >= -3) s -= 2; // ends the turn but gives no more than passing would
@@ -84,6 +87,7 @@ export class AIController {
     const val = (s) => g.dp(s) + (g.top(s).def.level || 0) * 800 + (s.cards.length - 1) * 300 + (g.top(s).def.isTamer ? 2500 : 0);
     const sorted = [...list].sort((a, b) => val(b) - val(a));
     if (opts.kind === 'sacrifice') return sorted[sorted.length - 1]; // pay with the least valuable (tokens first)
+    if (opts.side === 'any') { const theirs = sorted.filter((x) => x.owner !== pl); return theirs[0] || (opts.optional ? null : sorted[sorted.length - 1]); }
     if (opts.side === 'mine' || ['buff', 'unsuspend'].includes(opts.kind)) return sorted[0];
     return this.level === 'easy' ? list[Math.floor(this.rnd(g) * list.length)] : sorted[0];
   }
@@ -103,8 +107,9 @@ export class AIController {
     if (trade.length && target === 'player') return trade[0];
     return null;
   }
-  async confirm(g, pl, prompt, { kind, effect } = {}) {
+  async confirm(g, pl, prompt, { kind, effect, dp, mine } = {}) {
     if (effect?.type === 'memory' && effect.n < 0) return false;
+    if (kind === 'raid') return mine > dp;
     return true;
   }
 }
