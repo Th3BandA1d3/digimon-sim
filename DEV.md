@@ -29,6 +29,8 @@
 
 - Real card data (v1.08): `makeDef` first runs `splitHeadings` — no-break spaces become spaces, full-width ＜＞ become <>, and "Inherited Effect …" / "Security Effect …" inside a field move to the right place. Keyword-only lines after a tagged ability are keywords. `[Digivolve] Lv.N w/[X] in name|text: Cost C` → special evo with `nameIncl` / `textIncl`.
 
+- Inherited sweep (v1.09): `[End of Attack]` timing (runs after `attackInner`; `curAttack` is cleared there), `battleWin` event from `battle()`, `secDp` statics (opponent's security Digimon DP, applied in `securityCheck`), `stripSource`, self `redirect`, `myAttack` switched events, owner-aware `secRemoved`, more `parseCond` (name/text/trait lists, suspended, level, hand size, trash size). Headings only split at a line start before a tag; `[Digivolve]`/Link/DigiXros lines always go to the main text.
+
 ## Tests
 - `node tests/run.mjs` — parser, deck formats, API mapping, rules (memory, digivolve, security, blocking, Piercing,
   Jamming, security Tamers/Options, statics), fixes, and 30 full AI games.

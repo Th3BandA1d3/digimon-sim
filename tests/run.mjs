@@ -339,5 +339,35 @@ await test('real-data formatting: no-break spaces, "Inherited Effect"/"Security 
   assert.ok(g.digivolveTargets(a, g.inst(dino, a)).some((t) => t.st === st && t.cost === 2), 'name-based special digivolve');
 });
 
+await test('inherited wordings: battle wins, End of Attack, name/text/suspended conditions, security Digimon DP, source trashing', async () => {
+  const g = newGame(); await g.start(); const [a, b] = g.players; g.active = a; g.turn = 5; g.setMem(a, 3); a.field = []; b.field = [];
+  const fang = card({ name: 'Fangling', level: 3, dp: 2000, inherited: '[All Turns] [Once Per Turn] When this Digimon deletes your opponent\'s Digimon in battle, trash their top security card.' });
+  const knot = card({ name: 'Knotling', level: 3, dp: 2000, inherited: '[End of Attack] [Once Per Turn] If this Digimon has [Alpha] in its name, unsuspend it.' });
+  const nap = card({ name: 'Napling', level: 3, dp: 2000, inherited: '[All Turns] While this Digimon is suspended, it gets +1000 DP.' });
+  const tag = card({ name: 'Tagling', level: 3, dp: 2000, inherited: '[Your Turn] While this Digimon has [Alpha] or [Omega] in its name, it gets +2000 DP.' });
+  const sec = card({ name: 'Secling', level: 3, dp: 2000, inherited: "[Your Turn] All of your opponent's Security Digimon get -3000 DP." });
+  const strip = card({ name: 'Stripling', level: 3, dp: 2000, inherited: "[When Attacking] Trash the bottom digivolution card of 1 of your opponent's Digimon." });
+  const guard = card({ name: 'Guardling', level: 3, dp: 2000, inherited: "[Opponent's Turn] [Once Per Turn] When one of your opponent's Digimon attacks, you may change the attack target to this Digimon." });
+  for (const d of [fang, knot, nap, tag, sec, strip, guard]) assert.deepEqual(d.manual, [], d.name);
+  const mk = (pl, srcs, top) => { const st = g.newStack([...srcs.map((d) => g.inst(d, pl)), g.inst(top, pl)], pl); st.enteredTurn = 0; pl.field.push(st); return st; };
+  const alpha = card({ name: 'Alphaclaw', level: 5, dp: 7000 });
+  const s1 = mk(a, [fang, knot, tag], alpha); assert.equal(g.dp(s1), 9000, 'name condition gives +2000');
+  const weak = mk(b, [], card({ name: 'Weak', level: 3, dp: 1000 })); const sec0 = b.security.length;
+  await g.attack(a, s1, weak);
+  assert.ok(!b.field.includes(weak)); assert.equal(b.security.length, sec0 - 1, 'battle win trashed a security card');
+  assert.equal(s1.suspended, false, '[End of Attack] unsuspended it');
+  const s2 = mk(a, [nap], card({ name: 'Plain', level: 4, dp: 4000 })); assert.equal(g.dp(s2), 4000); s2.suspended = true; assert.equal(g.dp(s2), 5000);
+  // security Digimon DP
+  a.field = []; const s3 = mk(a, [sec], card({ name: 'Mid', level: 4, dp: 4000 })); b.security.push(g.inst(card({ name: 'SecGuy', level: 4, dp: 6000 }), b));
+  await g.securityCheck(a, s3); assert.ok(a.field.includes(s3), '6000 - 3000 = 3000 loses to 4000');
+  // trash a bottom digivolution card
+  const big = mk(b, [card({ name: 'Under' })], card({ name: 'Over', level: 4, dp: 4000 })); const s4 = mk(a, [strip], card({ name: 'Hit', level: 4, dp: 3000 }));
+  await g.triggerOn(s4, 'whenAttacking'); assert.equal(big.cards.length, 1);
+  // redirect to itself on the opponent's turn
+  b.field = []; const bodyguard = mk(b, [guard], card({ name: 'Wall', level: 5, dp: 9000 })); const att = mk(a, [], card({ name: 'Bash', level: 4, dp: 5000 }));
+  const before = b.security.length; await g.attack(a, att, 'player'); assert.equal(b.security.length, before, 'attack went to the guard');
+  assert.ok(b.field.includes(bodyguard));
+});
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -55,7 +55,7 @@ export class Game {
     const top = this.top(st); const owner = st.owner;
     const live = (ab) => ab.statics && (ab.timings.includes('allTurns') || (ab.timings.includes('yourTurn') && this.active === owner) || (ab.timings.includes('oppTurn') && this.active !== owner));
     // A group effect ("all of your other Digimon …") doesn't apply to its own source; "all of your opponent's" never does.
-    const selfOk = (s) => !['noUnsuspend', 'noWD'].includes(s.kind) && (s.kind !== 'group' || (!s.other && s.side !== 'opp' && (!s.f || this.matches(st, s.f))));
+    const selfOk = (s) => !['noUnsuspend', 'noWD', 'secDp'].includes(s.kind) && (s.kind !== 'group' || (!s.other && s.side !== 'opp' && (!s.f || this.matches(st, s.f))));
     for (const ab of top.def.abilities) if (live(ab)) for (const s of ab.statics) if (selfOk(s)) out.push({ s, src: st, self: true });
     for (const c of this.sources(st)) for (const ab of c.def.inherited) if (live(ab)) for (const s of ab.statics) if (selfOk(s)) out.push({ s, src: st, self: true });
     for (const other of this.allStacks()) {
@@ -109,6 +109,17 @@ export class Game {
       case 'dna': return !!ctx?.dna;
       case 'selfTrait': return !!st && this.top(st).def.traits.some((t) => t.includes(c.trait));
       case 'selfName': return !!st && this.top(st).def.name.toLowerCase().includes(c.name);
+      case 'selfNameAny': return !!st && c.names.some((n) => this.top(st).def.name.toLowerCase().includes(n));
+      case 'selfTraitAny': return !!st && this.top(st).def.traits.some((t) => c.traits.some((x) => t.includes(x)));
+      case 'selfText': return !!st && c.any.some((x) => this.cardText(this.top(st).def).includes(x));
+      case 'selfSuspended': return !!st && (c.not ? !st.suspended : !!st.suspended);
+      case 'oppTrash': return o.trash.length >= c.min;
+      case 'oppHand': return (c.min == null || o.hand.length >= c.min) && (c.max == null || o.hand.length <= c.max);
+      case 'oppNoUnsuspended': return !o.field.some((x) => this.isDigimon(x) && !x.suspended);
+      case 'selfLevel': return !!st && this.top(st).def.level === c.level;
+      case 'selfKw': return !!st && !!this.kw(st)[c.kw];
+      case 'mySecEq': return pl.security.length === c.n;
+      case 'myTrash': return pl.trash.length >= c.min;
       default: return true;
     }
   }
@@ -396,7 +407,8 @@ export class Game {
 
   // ---------- attacking ----------
   async attack(pl, st, target) {
-    try { return await this.attackInner(pl, st, target); } finally { st.temp = st.temp.filter((t) => !t.attack); }
+    try { await this.attackInner(pl, st, target); } finally { st.temp = st.temp.filter((t) => !t.attack); this.curAttack = null; }
+    if (pl.field.includes(st) && !this.winner) { await this.triggerOn(st, 'endOfAttack'); await this.checkDeaths(); }
   }
   async attackInner(pl, st, target) {
     const o = this.opp(pl);
@@ -460,8 +472,10 @@ export class Game {
     this.log(`Battle: ${this.top(a).def.name} (${da}) vs ${this.top(d).def.name} (${dd}).`, 'combat');
     const delA = da <= dd; const delD = dd <= da;
     const kA = this.kw(a); const kD = this.kw(d);
-    if (delD) await this.deleteStack(d, { battle: true, by: a });
-    if (delA) await this.deleteStack(a, { battle: true, by: d });
+    const goneD = delD && await this.deleteStack(d, { battle: true, by: a });
+    const goneA = delA && await this.deleteStack(a, { battle: true, by: d });
+    if (goneD && a.owner.field.includes(a)) await this.fireEvent('battleWin', a);
+    if (goneA && d.owner.field.includes(d)) await this.fireEvent('battleWin', d);
     if (delA && kA.retaliation && d.owner.field.includes(d)) { this.log(`${this.top(a).def.name}'s Retaliation takes ${this.top(d).def.name} down too.`); await this.deleteStack(d, { battle: true }); }
     if (delD && kD.retaliation && a.owner.field.includes(a)) { this.log(`${this.top(d).def.name}'s Retaliation takes ${this.top(a).def.name} down too.`); await this.deleteStack(a, { battle: true }); }
     return !d.owner.field.includes(d);
@@ -479,7 +493,7 @@ export class Game {
       if (r?.placed) placed = true;
     }
     if (card.def.isDigimon && card.def.dp != null && pl.field.includes(st)) {
-      const da = this.dp(st); const ds = card.def.dp;
+      const da = this.dp(st); const ds = Math.max(0, card.def.dp + pl.field.reduce((n, x) => n + this.liveStatics(x).filter((q) => q.kind === 'secDp' && (!q.cond || this.condMet(pl, q.cond, x))).reduce((a, q) => a + q.dp, 0), 0));
       this.log(`Security battle: ${this.top(st).def.name} (${da}) vs ${card.def.name} (${ds}).`, 'combat');
       if (da <= ds) {
         if (this.kw(st).jamming) this.log(`${this.top(st).def.name} has Jamming and survives.`);
@@ -581,6 +595,7 @@ export class Game {
         if (w.other && subject === st) continue;
         if (w.byEffect && !info.byEffect) continue;
         if (w.atPlayer && info.target !== 'player') continue;
+        if (w.myAttack && !(this.curAttack && this.curAttack.st === st)) continue;
         if (w.atDigimon && (!info.target || info.target === 'player')) continue;
         if (w.minLevel && !(subject && (this.top(subject).def.level || 0) >= w.minLevel)) continue;
         if (w.hasSources && !(subject && subject.cards.length > 1)) continue;
@@ -825,6 +840,7 @@ export class Game {
       case 'noEffectPlay': o.noEffectPlayUntil = this.active === pl ? this.turn + 1 : this.turn; this.log(`${o.name} can't play Digimon by effects until the end of their turn.`); return;
       case 'redirect': {
         if (!this.curAttack || this.curAttack.st.owner === pl) return;
+        if (e.self) { if (!st || !pl.field.includes(st) || this.curAttack.target === st) return; this.curAttack.target = st; this.log(`The attack is redirected to ${this.top(st).def.name}.`, 'combat'); await this.fireEvent('switched', st, pl); return; }
         const list = this.candidates(pl, e.who, st).filter((x) => x !== this.curAttack.target); if (!list.length) return;
         const t = await pl.ctrl.chooseTarget(this, pl, list, `${name}: the attack targets which of your Digimon?`, { kind: 'buff', side: 'mine' }); if (!t) return;
         this.curAttack.target = t; this.log(`The attack is redirected to ${this.top(t).def.name}.`, 'combat'); await this.fireEvent('switched', t, pl); return;
@@ -896,6 +912,11 @@ export class Game {
         if (!st || !pl.field.includes(st)) return;
         const top = this.top(st); const abs = top.def.abilities.filter((ab) => ab.timings.includes(e.timing));
         if (abs.length) await this.runAbility(pl, abs[0], st, top, {});
+        return;
+      }
+      case 'stripSource': {
+        const ts = await this.pick(pl, e.who, st, `${name}: choose a Digimon to lose a digivolution card`, 'debuff');
+        for (const t of ts) { if (!t || t.cards.length < 2) continue; const [c] = t.cards.splice(e.where === 'top' ? t.cards.length - 2 : 0, 1); t.owner.trash.push(c); this.log(`${this.top(t).def.name} loses ${c.def.name} from under it.`); }
         return;
       }
       case 'playSelf':

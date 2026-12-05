@@ -10,7 +10,7 @@ export const TIMING_TAGS = {
   main: 'main', security: 'security', 'your turn': 'yourTurn', "opponent's turn": 'oppTurn', 'all turns': 'allTurns',
   'start of your turn': 'startOfYourTurn', 'end of your turn': 'endOfYourTurn', 'start of your main phase': 'startOfMain',
   'when moving': 'whenMoving', "start of opponent's turn": 'startOfOppTurn', "end of opponent's turn": 'endOfOppTurn', 'end of all turns': 'endOfAllTurns', counter: 'counter',
-  'once per turn': 'once', 'twice per turn': 'twice', hand: 'hand', breeding: 'breeding', trash: 'trash',
+  'end of attack': 'endOfAttack', 'once per turn': 'once', 'twice per turn': 'twice', hand: 'hand', breeding: 'breeding', trash: 'trash',
 };
 const TAG_RE = new RegExp(`\\[(${Object.keys(TIMING_TAGS).map((k) => k.replace(/'/g, "'")).join('|')})\\]`, 'gi');
 // Keywords a card can have. Value: how the engine stores it.
@@ -141,8 +141,21 @@ export function parseCond(c) {
   if ((m = /^you have (\d+) or (?:less|fewer) memory$/.exec(c))) return { k: 'mem', max: +m[1] };
   if ((m = /^this digimon has (\d+) or more digivolution cards$/.exec(c))) return { k: 'sources', min: +m[1] };
   if ((m = /^you have (\d+) or more digimon$/.exec(c))) return { k: 'myDigimon', min: +m[1] };
-  if ((m = /^your opponent has (\d+) or more digimon$/.exec(c))) return { k: 'oppDigimon', min: +m[1] };
+  if ((m = /^your opponent has (\d+) or more digimon(?: in play)?$/.exec(c))) return { k: 'oppDigimon', min: +m[1] };
+  if ((m = /^your opponent has (\d+) or (more|fewer|less) cards in (?:their|your opponent's) hand$/.exec(c))) return m[2] === 'more' ? { k: 'oppHand', min: +m[1] } : { k: 'oppHand', max: +m[1] };
+  if (/^your opponent has no unsuspended digimon(?: in play)?$/.test(c)) return { k: 'oppNoUnsuspended' };
+  if ((m = /^this digimon is level (\d+)$/.exec(c))) return { k: 'selfLevel', level: +m[1] };
+  if ((m = /^you have (\d+) security cards?$/.exec(c))) return { k: 'mySecEq', n: +m[1] };
+  if ((m = /^this digimon has <([^>]+)>$/.exec(c))) { const kk = kwKey(m[1]); const n = kk && Object.keys(kk)[0]; if (n && n !== 'sa') return { k: 'selfKw', kw: n }; }
   if (/^it'?s your turn$/.test(c)) return { k: 'myTurn' };
+  if (/^you have an? tamer in play$|^you have a tamer on (?:the|your) field$/.test(c)) return { k: 'haveTamer' };
+  if (/^this digimon is suspended$/.test(c)) return { k: 'selfSuspended' };
+  if (/^this digimon is unsuspended$/.test(c)) return { k: 'selfSuspended', not: true };
+  if ((m = /^this digimon (?:had|has) ((?:\[[^\]]+\](?:, | or |\/)?)+) in (?:its|their) names?$/.exec(c))) { const ns = [...m[1].matchAll(/\[([^\]]+)\]/g)].map((x) => x[1]); if (ns.length > 1) return { k: 'selfNameAny', names: ns }; }
+  if ((m = /^this digimon (?:had|has) ((?:(?:<[^>]+>|\[[^\]]+\])(?:, | or |\/)?)+) in (?:its|their) texts?$/.exec(c))) return { k: 'selfText', any: [...m[1].matchAll(/<[^>]+>|\[[^\]]+\]/g)].map((x) => x[0].replace(/^\[|\]$/g, '')) };
+  if ((m = /^this digimon (?:had|has) (?:the )?((?:\[[^\]]+\](?:, | or |\/)?)+) traits?$/.exec(c))) { const ts = [...m[1].matchAll(/\[([^\]]+)\]/g)].map((x) => x[1]); if (ts.length > 1) return { k: 'selfTraitAny', traits: ts }; }
+  if ((m = /^there are (\d+) or more cards in your opponent's trash$/.exec(c))) return { k: 'oppTrash', min: +m[1] };
+  if ((m = /^there are (\d+) or more cards in your trash$/.exec(c))) return { k: 'myTrash', min: +m[1] };
   if (/^your opponent has an? digimon(?: in play)?$/.test(c)) return { k: 'oppDigimon', min: 1 };
   if (/^you have an? digimon(?: in play)?$/.test(c)) return { k: 'myDigimon', min: 1 };
   if (/^dna digivolving$|^this digimon dna digivolved$/.test(c)) return { k: 'dna' };
@@ -204,15 +217,20 @@ rule(/^delete (\d+ of your .+?) and (all of your opponent's .+)$/, (m) => { cons
 rule(/^delete (.+?)$/, (m) => { const w = parseWho(m[1]); return w && { type: 'delete', who: w }; });
 rule(new RegExp(`^(.+?) (?:gets|get) ([+-]\\d+) dp(?: ${DUR})?$`), (m) => {
   const n = +m[2]; const d = dur(m[3]);
-  if (/^this (?:digimon|card)$/.test(m[1])) return { type: 'dp', self: true, n, dur: d };
+  if (/^(?:this (?:digimon|card)|it)$/.test(m[1])) return { type: 'dp', self: true, n, dur: d };
   const w = parseWho(m[1]); return w && { type: 'dp', who: w, n, dur: d };
 });
+rule(new RegExp(`^${DUR}, (.+?) (?:gains|gain) <([^>]+)>$`), (m) => { const k = kwKey(m[3]); const w = parseWho(m[2]); return k && w && { type: 'grant', who: w, kw: k, dur: dur(m[1]) }; });
 rule(new RegExp(`^(.+?) (?:gains|gain) <([^>]+)>(?: and <([^>]+)>)?(?: ${DUR})?$`), (m) => {
   const k = { ...kwKey(m[2]), ...(m[3] ? kwKey(m[3]) : {}) }; if (!kwKey(m[2]) || (m[3] && !kwKey(m[3]))) return null;
   const d = dur(m[4]);
   if (/^this (?:digimon|card)$/.test(m[1])) return { type: 'grant', self: true, kw: k, dur: d };
   const w = parseWho(m[1]); return w && { type: 'grant', who: w, kw: k, dur: d };
 });
+rule(/^(un)?suspend it$/, (m) => ({ type: m[1] ? 'unsuspend' : 'suspend', self: true }));
+rule(/^(?:you may )?change the attack target to this digimon$/, () => ({ type: 'redirect', self: true }));
+rule(/^trash the (top|bottom) digivolution card of (.+)$/, (m) => { const w = parseWho(m[2]); return w && { type: 'stripSource', where: m[1], who: { ...w, f: { ...w.f, hasSources: true } } }; });
+rule(/^trash (?:their|your opponent's) top security card$/, () => ({ type: 'trashSecurity', n: 1 }));
 rule(/^suspend (.+)$/, (m) => { if (/^this (digimon|tamer)$/.test(m[1])) return { type: 'suspend', self: true }; const w = parseWho(m[1]); return w && { type: 'suspend', who: w }; });
 rule(/^unsuspend (.+)$/, (m) => { if (/^this (digimon|tamer)$/.test(m[1])) return { type: 'unsuspend', self: true }; const w = parseWho(m[1]); return w && { type: 'unsuspend', who: w }; });
 rule(/^return (.+?) to (?:the|its owner's|their owner's|the owner's) hands?$/, (m) => { const w = parseWho(m[1]); return w && { type: 'bounce', who: w }; });
@@ -401,7 +419,10 @@ export function parseEffectText(text, depth = 0) {
 // ---------- continuous effects inside [Your Turn] / [All Turns] / [Opponent's Turn] ----------
 function parseStatic(body) {
   let low = body.toLowerCase().replace(/\.$/, '').trim(); let cond = null; let m;
-  if ((m = /^(?:while|if) (.+?), (.+)$/.exec(low))) { cond = parseCond(m[1]); if (!cond) return null; low = m[2]; }
+  if ((m = /^(?:while|if|when) (.+?), (.+)$/.exec(low))) { cond = parseCond(m[1]); if (!cond) return null; low = m[2]; }
+  if ((m = /^all of your opponent's security digimon get ([+-]\d+) dp$/.exec(low))) return { kind: 'secDp', dp: +m[1], kw: {}, cond };
+  if ((m = /^this digimon with (?:the )?\[([^\]]+)\] trait (gets [+-]\d+ dp|gains <[^>]+>)$/.exec(low))) { cond = { k: 'selfTrait', trait: m[1] }; low = 'this digimon ' + m[2]; }
+  if ((m = /^this digimon with \[([^\]]+)\] in its name (gets [+-]\d+ dp|gains <[^>]+>)$/.exec(low))) { cond = { k: 'selfName', name: m[1] }; low = 'this digimon ' + m[2]; }
   if ((m = /^(?:this digimon|it) gets ([+-]\d+) dp(?: and gains <([^>]+)>)?$/.exec(low))) { const k = m[2] ? kwKey(m[2]) : {}; if (!k) return null; return { kind: 'self', dp: +m[1], kw: k, cond }; }
   if ((m = /^(?:this digimon|it) gains <([^>]+)>(?: and <([^>]+)>)?$/.exec(low))) { const k = { ...kwKey(m[1]), ...(m[2] ? kwKey(m[2]) : {}) }; if (!kwKey(m[1])) return null; return { kind: 'self', dp: 0, kw: k, cond }; }
   if ((m = /^(all of your (?:other )?digimon|all of your opponent's digimon|your opponent's digimon) gets? ([+-]\d+) dp$/.exec(low))) return { kind: 'group', side: /opponent/.test(m[1]) ? 'opp' : 'mine', other: /other/.test(m[1]), dp: +m[2], kw: {}, cond };
@@ -419,6 +440,14 @@ function parseStatic(body) {
 }
 const EVENT_RE = [
   [/^when this digimon attacks, (.+)$/, 'attack', { self: true }],
+  [/^when this digimon's attack target is switched, (.+)$/, 'switched', { myAttack: true }],
+  [/^when (?:an effect plays one of your digimon|you play a digimon by an effect|one of your digimon is played by an effect), (.+)$/, 'played', { mine: true, byEffect: true }],
+  [/^when an effect plays (?:an|one of your) opponent's digimon, (.+)$/, 'played', { opp: true, byEffect: true }],
+  [/^when you play a digimon with \[([^\]]+)\] in (?:its|their) names?, (.+)$/, 'played', { mine: true, nameIncl: 1 }],
+  [/^when your opponent's security stack is removed from, (.+)$|^when a card is removed from your opponent's security stack, (.+)$/, 'secRemoved', { opp: true }],
+  [/^when your security stack is removed from, (.+)$|^when a card is removed from your security stack, (.+)$/, 'secRemoved', { mine: true }],
+  [/^when an opponent's digimon becomes suspended, (.+)$|^when one of your opponent's digimon becomes suspended, (.+)$/, 'suspended', { opp: true }],
+  [/^when this digimon deletes (?:an|your|one of your) opponent's digimon in battle, (.+)$/, 'battleWin', { self: true }],
   [/^when this digimon attacks (?:a|your opponent as a|the) player, (.+)$/, 'attack', { self: true, atPlayer: true }],
   [/^when this digimon attacks (?:a|an|your opponent's) digimon, (.+)$/, 'attack', { self: true, atDigimon: true }],
   [/^when (?:an effect of yours|one of your effects|your effects?) trash(?:es)? (?:a card|cards) (?:in|from) your hand, (.+)$|^when (?:a card is|cards are) trashed from your hand by (?:your|one of your) effects?, (.+)$|^when you trash (?:a card|cards) (?:in|from) your hand (?:using|with|by) (?:one of )?your effects?, (.+)$/, 'handTrash', { mine: true }],
@@ -536,7 +565,8 @@ export function parseText(text, depth = 0) {
 // Real card data can carry no-break spaces, full-width brackets and section headings
 // ("Inherited Effect …", "Security Effect …") inside one text field: tidy that up first.
 const tidy = (t) => String(t || '').replace(/[\u00a0\u2000-\u200b\u202f\u3000]/g, ' ').replace(/[＜〈]/g, '<').replace(/[＞〉]/g, '>').replace(/\r/g, '');
-const HEAD = /(?:^|\n|\s)(Inherited Effect|Digivolve Effect|Evolution Source Effect|Source Effect|Security Effect)\s*:?\s*/gi;
+const HEAD = /(?:^|\n)\s*(Inherited Effect|Digivolve Effect|Evolution Source Effect|Source Effect|Security Effect)\s*:?\s*(?=[\[<])/gi;
+const MAIN_LINE = /^\s*(?:\[?\[(?:Digivolve|DNA Digivolve|DigiXros|Assembly|Link)\b|(?:DigiXros|Link|Assembly) Requirements)/i;
 function splitHeadings(raw) {
   const out = { main: [], inherited: [], security: [] };
   for (const [field, text] of [['main', raw.main], ['inherited', raw.inherited], ['security', raw.security]]) {
@@ -546,6 +576,10 @@ function splitHeadings(raw) {
       where = /security/i.test(m[1]) ? 'security' : 'inherited'; last = m.index + m[0].length;
     }
     out[where].push(t.slice(last));
+  }
+  for (const k of ['inherited', 'security']) {
+    const lines = out[k].join('\n').split('\n'); out[k] = [];
+    for (const ln of lines) (MAIN_LINE.test(ln) ? out.main : out[k]).push(ln);
   }
   const j = (a) => a.map((x) => x.trim()).filter(Boolean).join('\n');
   return { ...raw, main: j(out.main), inherited: j(out.inherited), security: j(out.security) };
