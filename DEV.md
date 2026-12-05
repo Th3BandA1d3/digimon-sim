@@ -27,6 +27,8 @@
 - Hold to preview (v1.07): `js/ui/hold.js`. `cardFace` registers each def in `PREVIEW` under `data-pv`; a 380 ms press opens the big view, letting go closes it, and the click after a hold is swallowed.
 - Starter wordings (v1.07): granted abilities in quotes (`grantAb`, kept in `st.temp` and read by `abilitiesOf`), `forceAttack`, `handTrash` / `secRemoved` events, attack events that know their target (`atPlayer` / `atDigimon`), "trash up to N" + `memPerTrashed`, `ignoreColorTamer`, `anyOf` card filters. `runAbility` saves and restores `memo`, so an event inside an effect doesn't wipe it.
 
+- Real card data (v1.08): `makeDef` first runs `splitHeadings` — no-break spaces become spaces, full-width ＜＞ become <>, and "Inherited Effect …" / "Security Effect …" inside a field move to the right place. Keyword-only lines after a tagged ability are keywords. `[Digivolve] Lv.N w/[X] in name|text: Cost C` → special evo with `nameIncl` / `textIncl`.
+
 ## Tests
 - `node tests/run.mjs` — parser, deck formats, API mapping, rules (memory, digivolve, security, blocking, Piercing,
   Jamming, security Tamers/Options, statics), fixes, and 30 full AI games.

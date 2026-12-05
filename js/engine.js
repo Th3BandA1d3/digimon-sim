@@ -237,6 +237,7 @@ export class Game {
       for (const e of card.def.evo) {
         const ok = e.name
           ? t.name.toLowerCase() === e.name.toLowerCase() && (e.level == null || t.level === e.level) && (!e.trait || t.traits.some((x) => x.includes(e.trait)))
+          : e.special ? t.level === e.level && (!e.trait || t.traits.some((x) => x.includes(e.trait))) && (!e.textIncl || this.cardText(t).includes(e.textIncl)) && (!e.nameIncl || t.name.toLowerCase().includes(e.nameIncl))
           : t.level === e.level && t.colors.some((c) => String(e.color).split(/[\s/]+/).includes(c));
         if (ok) { out.push({ st, cost: e.cost }); break; }
       }
@@ -897,7 +898,11 @@ export class Game {
         if (abs.length) await this.runAbility(pl, abs[0], st, top, {});
         return;
       }
-      case 'playSelf': if (ctx.security) { await this.putIntoPlay(pl, card, ' from security'); return { placed: true }; } return;
+      case 'playSelf':
+        if (ctx.security) { await this.putIntoPlay(pl, card, ' from security'); return { placed: true }; }
+        // a granted "[On Deletion] Play this card without paying its cost.": the deleted card comes back
+        if (ctx.deleted && pl.trash.includes(card) && card.def.isDigimon) { pl.trash = pl.trash.filter((x) => x !== card); await this.putIntoPlay(pl, card, ' from the trash without paying the cost'); }
+        return;
       case 'activateMain': { let placed = false; for (const ab of card.def.abilities) if (ab.timings.includes('main') && !ab.delay) { const r = await this.runAbility(pl, ab, null, card, ctx); if (r?.placed) placed = true; } return placed ? { placed: true } : undefined; }
       case 'toHand': if (ctx.security) { pl.hand.push(card); this.log(`${card.def.name} goes to ${pl.name}'s hand.`); return { placed: true }; } return;
       default: this.log(`(${name}: "${e.type}" isn't automated yet.)`);

@@ -323,5 +323,21 @@ await test('starter-style wordings: hand-trash events, granted abilities, forced
   await g.deleteStack(fz, { effect: true }); assert.ok(a.field.some((x) => g.top(x).def.name === 'Backup'), 'granted On Deletion played a card');
 });
 
+await test('real-data formatting: no-break spaces, "Inherited Effect"/"Security Effect" headings, keyword lines, special digivolve lines', async () => {
+  const nb = ' ';
+  const egg = card({ name: 'Blobmon', type: 'Digi-Egg', level: 2, main: `Inherited Effect [On Deletion] If this Digimon had the [Glitch]${nb} trait, gain 1 memory.` });
+  assert.deepEqual(egg.manual, []); assert.equal(egg.inherited.length, 1, 'moved to inherited');
+  const tam = card({ name: 'Rook', type: 'Tamer', main: `[Start of Your Turn] If a Digimon card with the [Glitch]${nb} trait is in your trash, gain 1 memory.`, inherited: 'Security Effect [Security] Play this card without paying the cost.' });
+  assert.deepEqual(tam.manual, []); assert.ok(tam.abilities.some((a) => a.timings.includes('security')));
+  const dino = card({ name: 'Horndrake', level: 4, main: '[Security] You may play 1 [Hornling] or 1 Tamer card with [Rook] in its name from your hand or trash without paying the cost.\r\n＜Blocker＞ (reminder)\n[Digivolve] Lv.3 w/[Horn] in name: Cost 2' });
+  assert.deepEqual(dino.manual, []); assert.equal(dino.kw.blocker, true);
+  assert.deepEqual(dino.evo.find((e) => e.special), { name: null, level: 3, nameIncl: 'horn', cost: 2, special: true });
+  const big = card({ name: 'Crystalmon', level: 7, main: `[Digivolve] Lv.5 w/＜Save＞${nb} in text: Cost 9` });
+  assert.deepEqual(big.manual, []); assert.equal(big.evo[0].textIncl, '<save>');
+  const g = newGame(); await g.start(); const [a] = g.players; a.field = [];
+  const st = g.newStack([g.inst(card({ name: 'Hornling', level: 3, dp: 2000 }), a)], a); a.field.push(st);
+  assert.ok(g.digivolveTargets(a, g.inst(dino, a)).some((t) => t.st === st && t.cost === 2), 'name-based special digivolve');
+});
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

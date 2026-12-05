@@ -264,6 +264,7 @@ rule(/^play (\d+) (.+?) from your (hand or trash|hand|trash) with the play cost 
 rule(/^return (\d+) (.+?) from your trash to (?:the|your) hand$/, (m) => { const f = cardDesc(m[2].replace(/^card with (?:the )?((?:\[[^\]]+\](?:, | or )?)+) traits?$/, '$1 trait card')); return f && { type: 'recover', n: +m[1], f }; });
 rule(/^play (\d+) (.+?) from your (hand|trash) without paying (?:the|its) (?:memory )?cost$/, (m) => {
   const f = {}; let s = m[2];
+  const col0 = /^(red|blue|yellow|green|black|purple|white) /.exec(s); if (col0) { f.color = col0[1][0].toUpperCase() + col0[1].slice(1); s = s.slice(col0[0].length); }
   const lv = /^level (\d+)(?: or (lower|less))? /.exec(s); if (lv) { if (lv[2]) f.maxLevel = +lv[1]; else f.level = +lv[1]; s = s.slice(lv[0].length); }
   const col = /^(red|blue|yellow|green|black|purple|white) /.exec(s); if (col) { f.color = col[1][0].toUpperCase() + col[1].slice(1); s = s.slice(col[0].length); }
   const cost = / with a play cost of (\d+) or less$/.exec(s); if (cost) { f.maxCost = +cost[1]; s = s.slice(0, cost.index); }
@@ -330,6 +331,10 @@ export function parseEffectSentence(sentence) {
     if (mm && !/^by /.test(low)) { const a = parseEffectSentence(mm[1]); const b = parseEffectSentence(mm[2]); if (a.ok && b.ok) { if (cond) a.effects[0].cond = cond; if (opt) a.effects[0].optional = true; return { effects: [...a.effects, ...b.effects], ok: true }; } }
   }
   if (/^(?:you may )?suspend this (?:tamer|digimon)$/.test(low)) return { effects: [{ type: 'noop', cond: { ...(cond || {}), costSuspendSelf: true }, optional: true }], ok: true };
+  if ((m = /^by trashing up to (\d+) cards? (?:in|from) your hand, gain (\d+) memory for each(?: card)? trashed$/.exec(low))) {
+    const head = { type: 'discard', n: +m[1], upTo: true }; if (cond) head.cond = cond;
+    return { effects: [head, { type: 'memPerTrashed', n: +m[2] }], ok: true };
+  }
   if ((m = /^by trashing (\d+) (.+?) (?:in|from) your hand, (.+)$/.exec(low))) {
     let d = m[2]; const f = {}; let mm;
     if ((mm = /^level (\d+) or higher /.exec(d))) { f.minLevel = +mm[1]; d = d.slice(mm[0].length); }
@@ -416,7 +421,7 @@ const EVENT_RE = [
   [/^when this digimon attacks, (.+)$/, 'attack', { self: true }],
   [/^when this digimon attacks (?:a|your opponent as a|the) player, (.+)$/, 'attack', { self: true, atPlayer: true }],
   [/^when this digimon attacks (?:a|an|your opponent's) digimon, (.+)$/, 'attack', { self: true, atDigimon: true }],
-  [/^when (?:an effect of yours|one of your effects|your effects?) trash(?:es)? (?:a card|cards) (?:in|from) your hand, (.+)$/, 'handTrash', { mine: true }],
+  [/^when (?:an effect of yours|one of your effects|your effects?) trash(?:es)? (?:a card|cards) (?:in|from) your hand, (.+)$|^when (?:a card is|cards are) trashed from your hand by (?:your|one of your) effects?, (.+)$|^when you trash (?:a card|cards) (?:in|from) your hand (?:using|with|by) (?:one of )?your effects?, (.+)$/, 'handTrash', { mine: true }],
   [/^when (?:a|either|any) player's security stack is removed from, (.+)$|^when (?:a card is|cards are) removed from (?:a|either player's|any player's) security stack, (.+)$|^when (?:either|any) player's security stack (?:is reduced|decreases), (.+)$/, 'secRemoved', {}],
   [/^when this digimon becomes suspended, (.+)$/, 'suspended', { self: true }],
   [/^when this digimon is deleted, (.+)$/, 'deleted', { self: true }],
@@ -498,6 +503,11 @@ export function parseText(text, depth = 0) {
   const rest = src.slice(last);
   if (tags) parts.push({ tags, body: rest }); else if (rest.trim()) parts.push({ tags: null, body: rest });
   for (const p of parts) {
+    if (p.tags && /\n/.test(p.body)) {
+      const lines = p.body.split('\n'); const keep = [lines[0]];
+      for (const ln of lines.slice(1)) { const ks = /^\s*(?:<[^>]+>\s*)+\.?\s*$/.test(ln) ? [...ln.matchAll(/<([^>]+)>/g)].map((x) => kwKey(x[1])) : null; if (ks && ks.every(Boolean)) ks.forEach((k) => Object.assign(out.kw, k)); else keep.push(ln); }
+      p.body = keep.join('\n');
+    }
     if (!p.tags) {
       for (const s of splitSentences(p.body)) {
         const all = /^(?:<[^>]+>\s*)+\.?$/.test(s) ? [...s.matchAll(/<([^>]+)>/g)].map((x) => x[1]) : null;
@@ -523,7 +533,25 @@ export function parseText(text, depth = 0) {
 
 // ---------- card definitions ----------
 // raw: { id, name, type, level, playCost, dp, colors, evo:[{color, level, cost}], traits, main, inherited, security, image }
+// Real card data can carry no-break spaces, full-width brackets and section headings
+// ("Inherited Effect …", "Security Effect …") inside one text field: tidy that up first.
+const tidy = (t) => String(t || '').replace(/[\u00a0\u2000-\u200b\u202f\u3000]/g, ' ').replace(/[＜〈]/g, '<').replace(/[＞〉]/g, '>').replace(/\r/g, '');
+const HEAD = /(?:^|\n|\s)(Inherited Effect|Digivolve Effect|Evolution Source Effect|Source Effect|Security Effect)\s*:?\s*/gi;
+function splitHeadings(raw) {
+  const out = { main: [], inherited: [], security: [] };
+  for (const [field, text] of [['main', raw.main], ['inherited', raw.inherited], ['security', raw.security]]) {
+    let where = field; let last = 0; const t = tidy(text);
+    for (const m of t.matchAll(HEAD)) {
+      out[where].push(t.slice(last, m.index));
+      where = /security/i.test(m[1]) ? 'security' : 'inherited'; last = m.index + m[0].length;
+    }
+    out[where].push(t.slice(last));
+  }
+  const j = (a) => a.map((x) => x.trim()).filter(Boolean).join('\n');
+  return { ...raw, main: j(out.main), inherited: j(out.inherited), security: j(out.security) };
+}
 export function makeDef(raw) {
+  raw = splitHeadings(raw);
   rememberTokens([raw.main, raw.inherited, raw.security].filter(Boolean).join('\n'));
   const def = {
     id: raw.id, name: raw.name, type: raw.type || 'Digimon', level: raw.level ?? null, playCost: raw.playCost ?? null, dp: raw.dp ?? null,
@@ -538,11 +566,17 @@ export function makeDef(raw) {
     for (const name of names) def.evo = [...def.evo, { name, level: m[2] || m[3] ? +(m[2] || m[3]) : null, trait: m[4]?.toLowerCase() || null, cost: +m[5], special: true }];
     mainText = mainText.replace(m[0], ' ');
   }
+  for (const m of mainText.matchAll(/\[?\[Digivolve\]\s*Lv\.?\s?(\d+)\s*w\/\s*(<[^>]+>|\[[^\]]+\])\s*in (?:its )?(text|name)\s*:\s*Cost\s*(\d+)\]?/gi)) {
+    const inner = m[2].replace(/^\[|\]$/g, '').toLowerCase();
+    def.evo = [...def.evo, { name: null, level: +m[1], ...(m[3].toLowerCase() === 'name' ? { nameIncl: inner } : { textIncl: m[2].toLowerCase() }), cost: +m[4], special: true }];
+    mainText = mainText.replace(m[0], ' ');
+  }
   let fragment = 0; let overclock = null;
   { let m;
     if ((m = /\[?\[DNA Digivolve\]\s*\[([^\]]+)\]\s*\+\s*\[([^\]]+)\]\s*:\s*Cost\s*(\d+)(?:\s*Stack the 2 specified Digimon and digivolve unsuspended\.)?\]?/i.exec(mainText))) { def.dna = { a: m[1], b: m[2], cost: +m[3] }; mainText = mainText.replace(m[0], ' '); }
     if ((m = /\[?\[Assembly\s*-(\d+)\]\s*(\d+)\s*((?:\[[^\]]+\]\/?)+) trait Digimon cards w\/different levels\]?[^\n]*/i.exec(mainText))) { def.assembly = { n: +m[1], count: +m[2], traitAny: [...m[3].matchAll(/\[([^\]]+)\]/g)].map((x) => x[1].toLowerCase()) }; mainText = mainText.replace(m[0], ' '); }
     mainText = mainText.replace(/\[?\[DigiXros\s*-?\d+\][^\n]*/gi, ' ');
+    mainText = mainText.replace(/DigiXros Requirements:?/gi, ' ').replace(/When this would be played, you may place specified cards from your hand\/battle area under it\.\s*Each one reduces the play cost\.?/gi, ' ');
     if ((m = /\[Rule\]\s*Trait: Has \[([^\]]+)\] Type\.?/i.exec(mainText))) { def.traits = [...def.traits, m[1].toLowerCase()]; mainText = mainText.replace(m[0], ' '); }
     if ((m = /While you have a Digimon or Tamer with the \[([^\]]+)\] trait on the field, you can ignore this card's color requirements\.?/i.exec(mainText))) { def.ignoreColor = m[1].toLowerCase(); mainText = mainText.replace(m[0], ' '); }
     if ((m = /While you have a Tamer with \[([^\]]+)\] in its name,? you can (?:use this card without meeting its|ignore this card's) color requirements\.?/i.exec(mainText))) { def.ignoreColorTamer = m[1].toLowerCase(); mainText = mainText.replace(m[0], ' '); }
