@@ -6,6 +6,7 @@ import { getSettings } from '../storage.js';
 import { devOn, recordFound } from '../devfixes.js';
 import { sleep } from '../util.js';
 import { PREVIEW, installHold } from './hold.js';
+import { attachDrag } from './drag.js';
 
 const COLOR_HEX = { Red: '#e0483e', Blue: '#2f7fd8', Yellow: '#e8c43a', Green: '#3aa35b', Black: '#3b3f46', Purple: '#7d4bbf', White: '#d9dde3', Colorless: '#8a8f96' };
 const bg = (def) => { const cs = def.colors.map((c) => COLOR_HEX[c] || '#777'); return cs.length > 1 ? `linear-gradient(135deg, ${cs.join(', ')})` : cs[0]; };
@@ -158,6 +159,7 @@ export class GameView {
     this.root.innerHTML = `<div class="game ${this.o.watch ? 'watching' : ''}"><div class="board"></div>
       <div class="controls"><div class="lastlog"></div><div class="btns"></div></div></div>`;
     this.root.onclick = (e) => this.click(e);
+    if (!this.o.watch) attachDrag(this);
     this.render();
   }
   // One half of the playmat. Opponent (top, mirrored): Trash · Deck … Raising area · Security, then their battle area.

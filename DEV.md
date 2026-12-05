@@ -31,6 +31,8 @@
 
 - Inherited sweep (v1.09): `[End of Attack]` timing (runs after `attackInner`; `curAttack` is cleared there), `battleWin` event from `battle()`, `secDp` statics (opponent's security Digimon DP, applied in `securityCheck`), `stripSource`, self `redirect`, `myAttack` switched events, owner-aware `secRemoved`, more `parseCond` (name/text/trait lists, suspended, level, hand size, trash size). Headings only split at a line start before a tag; `[Digivolve]`/Link/DigiXros lines always go to the main text.
 
+- Drag and drop (v1.10): `js/ui/drag.js`, attached in `BoardView.mount()` (not when watching). It only reads `view.acts` and calls `view.resolveAction`, so it can't do anything a tap can't. A drag starts on a mostly-vertical move (sideways still scrolls); targets come from each act (`digivolve` → its stack, `attack` → its target, everything else from the hand → the battle area). More than one act for the same drop → a short choice sheet.
+
 ## Tests
 - `node tests/run.mjs` — parser, deck formats, API mapping, rules (memory, digivolve, security, blocking, Piercing,
   Jamming, security Tamers/Options, statics), fixes, and 30 full AI games.
