@@ -225,6 +225,7 @@ export class Game {
 
   // ---------- legal actions ----------
   optionColorsOk(pl, def) {
+    if (def.ignoreColorTamer && pl.field.some((s) => this.top(s).def.isTamer && this.top(s).def.name.toLowerCase().includes(def.ignoreColorTamer))) return true;
     if (def.ignoreColor && pl.field.some((s) => this.top(s).def.traits.some((t) => t.includes(def.ignoreColor)))) return true;
     const have = new Set([...pl.field, ...(pl.breeding ? [pl.breeding] : [])].flatMap((s) => this.top(s).def.colors));
     return def.colors.every((c) => c === 'Colorless' || have.has(c));
@@ -337,6 +338,7 @@ export class Game {
   }
   // Card filters used by plays and returns from the hand or trash.
   cardFits(d, f = {}) {
+    if (f.anyOf) return f.anyOf.some((x) => this.cardFits(d, x));
     if (f.type && d.type !== f.type) return false;
     if (f.maxLevel != null && !((d.level || 0) <= f.maxLevel)) return false;
     if (f.minLevel != null && !((d.level || 0) >= f.minLevel)) return false;
@@ -417,7 +419,7 @@ export class Game {
       if (best.length && best[0] !== target && await pl.ctrl.confirm(this, pl, `Raid: attack ${this.top(best[0]).def.name} (${top} DP) instead?`, { kind: 'raid', dp: top, mine: this.dp(st) })) { target = best[0]; this.curAttack.target = target; this.log(`${this.top(st).def.name} raids ${this.top(target).def.name}!`, 'combat'); }
     }
     await this.triggerOn(st, 'whenAttacking');
-    await this.fireEvent('attack', st);
+    await this.fireEvent('attack', st, null, { target });
     if (this.curAttack?.st === st && this.curAttack.target !== target) target = this.curAttack.target;
     await this.checkDeaths();
     if (!pl.field.includes(st) || this.winner) return;
@@ -467,6 +469,7 @@ export class Game {
     const o = this.opp(pl);
     const card = o.security.pop(); if (!card) return;
     pl.stats.checks++;
+    await this.fireEvent('secRemoved', null, o);
     this.log(`Security check: ${card.def.name} (${card.def.type}).`, 'combat'); this.io.fx?.('security', card, st); this.io.changed?.();
     await this.pace('security');
     let placed = false;
@@ -546,6 +549,7 @@ export class Game {
     const top = this.top(st);
     top.def.abilities.forEach((ab, i) => { if (ab.timings.includes(timing) && !ab.event) out.push({ ab, card: top, key: `${st.uid}:${top.uid}:${i}` }); });
     if (!['onPlay', 'whenDigivolving', 'whenMoving'].includes(timing)) for (const c of this.sources(st)) c.def.inherited.forEach((ab, i) => { if (ab.timings.includes(timing) && !ab.event) out.push({ ab, card: c, key: `${st.uid}:${c.uid}:i${i}` }); });
+    st.temp.forEach((t, i) => { if (t.grantAb?.timings.includes(timing)) out.push({ ab: t.grantAb, card: top, key: `${st.uid}:g${i}` }); });
     return out;
   }
   async triggerOn(st, timing, ctx = {}) {
@@ -575,6 +579,8 @@ export class Game {
         if (w.opp && owner === st.owner) continue;
         if (w.other && subject === st) continue;
         if (w.byEffect && !info.byEffect) continue;
+        if (w.atPlayer && info.target !== 'player') continue;
+        if (w.atDigimon && (!info.target || info.target === 'player')) continue;
         if (w.minLevel && !(subject && (this.top(subject).def.level || 0) >= w.minLevel)) continue;
         if (w.hasSources && !(subject && subject.cards.length > 1)) continue;
         if (w.traitAny && !(subject && this.top(subject).def.traits.some((t) => w.traitAny.some((x) => t.includes(x))))) continue;
@@ -593,7 +599,11 @@ export class Game {
     const res = {};
     if (ab.unhandled?.length) await this.io.manual?.(pl, card, ab, st);
     if (!ab.effects.length) return res;
-    this.memo = { revealed: [] };
+    const outer = this.memo; this.memo = { revealed: [] };
+    try { await this.runEffects(pl, ab, st, card, ctx, res); } finally { this.memo = outer; }
+    return res;
+  }
+  async runEffects(pl, ab, st, card, ctx, res) {
     for (const e of ab.effects) {
       if (this.winner) break;
       if (e.cond) {
@@ -608,7 +618,6 @@ export class Game {
       await this.checkDeaths();
       this.io.changed?.();
     }
-    return res;
   }
   matches(st, f, viewer, source) {
     const top = this.top(st).def;
@@ -667,10 +676,23 @@ export class Game {
       case 'memory': this.gainMem(pl, e.n); this.log(`${pl.name} ${e.n >= 0 ? 'gains' : 'loses'} ${Math.abs(e.n)} memory.`); return;
       case 'setMemory': if (this.mem(pl) < e.n) { this.setMem(pl, e.n); this.log(`${pl.name}'s memory is set to ${e.n}.`); } return;
       case 'discard': {
-        const n = Math.min(e.n, pl.hand.length); if (!n) return;
-        const cs = await pl.ctrl.chooseCards(this, pl, pl.hand, `Trash ${n} card${n > 1 ? 's' : ''} from your hand`, { min: n, max: n, kind: 'discard' });
+        const n = Math.min(e.n, pl.hand.length); this.memo.trashed = 0; if (!n) return;
+        const cs = await pl.ctrl.chooseCards(this, pl, pl.hand, e.upTo ? `Trash up to ${n} card${n > 1 ? 's' : ''} from your hand` : `Trash ${n} card${n > 1 ? 's' : ''} from your hand`, { min: e.upTo ? 0 : n, max: n, kind: 'discard' });
         for (const c of cs) { pl.hand = pl.hand.filter((x) => x !== c); pl.trash.push(c); }
-        this.log(`${pl.name} trashes ${cs.map((c) => c.def.name).join(', ')}.`); return;
+        this.memo.trashed = cs.length; if (!cs.length) return;
+        this.log(`${pl.name} trashes ${cs.map((c) => c.def.name).join(', ')}.`);
+        await this.fireEvent('handTrash', null, pl); return;
+      }
+      case 'memPerTrashed': { const k = (this.memo.trashed || 0) * e.n; if (k) { this.gainMem(pl, k); this.log(`${pl.name} ${k > 0 ? 'gains' : 'loses'} ${Math.abs(k)} memory.`); } return; }
+      case 'forceAttack': {
+        if (!st || !pl.field.includes(st) || st.suspended || !this.isDigimon(st) || this.winner) return;
+        if (st.temp.some((t) => t.noAttackPlayer)) return;
+        this.log(`${this.top(st).def.name} has to attack.`); await this.attack(pl, st, 'player'); return;
+      }
+      case 'grantAb': {
+        const ts = e.self ? (st && st.owner.field.includes(st) ? [st] : []) : await this.pick(pl, e.who, st, `${name}: choose a Digimon`, e.who.side === 'opp' ? 'debuff' : 'buff');
+        for (const t of ts) { t.temp.push({ grantAb: e.ab, expires: expires(e.dur) }); this.log(`${this.top(t).def.name} gains "${e.ab.text}".`); }
+        return;
       }
       case 'oppDiscard': {
         const n = Math.min(e.n, o.hand.length); if (!n) return;
@@ -680,7 +702,7 @@ export class Game {
       }
       case 'mill': for (let i = 0; i < e.n; i++) { const c = pl.deck.pop(); if (c) pl.trash.push(c); } return;
       case 'recovery': for (let i = 0; i < e.n; i++) { const c = pl.deck.pop(); if (c) pl.security.push(c); } this.log(`${pl.name} adds ${e.n} card${e.n > 1 ? 's' : ''} to their security stack.`); return;
-      case 'trashSecurity': for (let i = 0; i < e.n; i++) { const c = o.security.pop(); if (c) { o.trash.push(c); this.log(`${name} trashes ${o.name}'s top security card (${c.def.name}).`); } } return;
+      case 'trashSecurity': { let k = 0; for (let i = 0; i < e.n; i++) { const c = o.security.pop(); if (c) { k++; o.trash.push(c); this.log(`${name} trashes ${o.name}'s top security card (${c.def.name}).`); } } if (k) await this.fireEvent('secRemoved', null, o); return; }
       case 'delete': { const ts = await this.pick(pl, e.who, st, `${name}: choose a Digimon to delete`, 'delete'); for (const t of ts) await this.deleteStack(t, { effect: true, by: pl }); return; }
       case 'dp': {
         const ts = e.self ? (st && st.owner.field.includes(st) ? [st] : []) : await this.pick(pl, e.who, st, `${name}: choose a Digimon to get ${e.n > 0 ? '+' : ''}${e.n} DP`, e.n < 0 ? 'debuff' : 'buff');
@@ -718,7 +740,7 @@ export class Game {
       case 'revealAdd': {
         const ok = (this.memo.revealed || []).filter((c) => (!e.f.type || c.def.type === e.f.type) && (!e.f.types || e.f.types.includes(c.def.type)) && (!e.f.textIncl || this.cardText(c.def).includes(e.f.textIncl)) && (!e.f.color || c.def.colors.includes(e.f.color)) && (!e.f.trait || c.def.traits.some((t) => t.includes(e.f.trait))) && (!e.f.nameIncl || c.def.name.toLowerCase().includes(e.f.nameIncl)));
         if (!ok.length) return;
-        const cs = await pl.ctrl.chooseCards(this, pl, ok, 'Add to your hand', { min: 0, max: e.n, kind: 'take' });
+        const cs = e.auto ? ok.slice(0, e.n) : await pl.ctrl.chooseCards(this, pl, ok, 'Add to your hand', { min: 0, max: e.n, kind: 'take' });
         for (const c of cs) { pl.hand.push(c); this.memo.revealed = this.memo.revealed.filter((x) => x !== c); this.log(`${pl.name} adds ${c.def.name} to their hand.`); }
         return;
       }
@@ -751,7 +773,8 @@ export class Game {
         const cs = await pl.ctrl.chooseCards(this, pl, ok, `${name}: trash ${e.n} card${e.n > 1 ? 's' : ''} from your hand`, { min: e.n, max: e.n, kind: 'discard' });
         if (cs.length < e.n) return { stop: true };
         for (const c of cs) { pl.hand = pl.hand.filter((x) => x !== c); pl.trash.push(c); }
-        this.log(`${pl.name} trashes ${cs.map((c) => c.def.name).join(', ')}.`); return;
+        this.log(`${pl.name} trashes ${cs.map((c) => c.def.name).join(', ')}.`);
+        await this.fireEvent('handTrash', null, pl); return;
       }
       case 'recover': {
         const ok = pl.trash.filter((c) => this.cardFits(c.def, e.f));

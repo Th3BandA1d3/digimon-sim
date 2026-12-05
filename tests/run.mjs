@@ -288,5 +288,40 @@ await test('official starter decks: 54 cards (4 eggs + 50), max 4 copies, card n
   }
 });
 
+await test('starter-style wordings: hand-trash events, granted abilities, forced attacks, named-Tamer colour ignore', async () => {
+  const g = newGame(); await g.start(); const [a, b] = g.players; g.active = a; g.turn = 5; g.setMem(a, 3); a.field = []; b.field = [];
+  // "[All Turns] When an effect of yours trashes a card in your hand, by suspending this Tamer, gain 1 memory."
+  const coach = card({ name: 'Coach Rin', type: 'Tamer', main: '[All Turns] When an effect of yours trashes a card in your hand, by suspending this Tamer, gain 1 memory.' });
+  const wolf = card({ name: 'Frostfang', level: 6, dp: 11000, main: '[When Digivolving] Trash up to 3 cards in your hand. For each card trashed by this effect, gain 1 memory. [When Attacking] [Once Per Turn] By trashing 1 card in your hand, delete 1 of your opponent\'s lowest level Digimon.' });
+  const pup = card({ name: 'Snowpup', level: 3, dp: 2000, main: '[Start of Your Main Phase] If your opponent has a Digimon, gain 1 memory.' });
+  const toy = card({ name: 'Windup', level: 3, dp: 3000, main: '[Your Turn] When this Digimon attacks a player, lose 2 memory.' });
+  for (const d of [coach, wolf, pup, toy]) assert.deepEqual(d.manual, [], d.name);
+  const cs = g.newStack([g.inst(coach, a)], a); a.field.push(cs);
+  const base = g.newStack([g.inst(pup, a)], a); base.enteredTurn = 0; a.field.push(base);
+  a.hand = [1, 2, 3].map((i) => g.inst(card({ name: 'Junk' + i }), a));
+  const m0 = g.mem(a); await g.triggerOn(base, 'whenDigivolving'); // nothing yet: Snowpup has no WD
+  base.cards.push(g.inst(wolf, a)); await g.triggerOn(base, 'whenDigivolving');
+  const trashed = 3 - a.hand.length; assert.ok(trashed >= 1); assert.equal(g.mem(a), m0 + trashed + 1, 'each trashed card → +1, and the Tamer adds 1');
+  assert.equal(cs.suspended, true);
+  const small = place(g, b, 'DEMO-B02'); const big = g.newStack([g.inst(card({ name: 'Tall', level: 6, dp: 12000 }), b)], b); b.field.push(big);
+  a.hand = [g.inst(card({ name: 'Spare' }), a)]; await g.attack(a, base, big);
+  assert.ok(!b.field.includes(small), 'lowest level Digimon deleted');
+  // condition and attack-a-player event
+  a.field = []; const p = g.newStack([g.inst(pup, a)], a); a.field.push(p); const m1 = g.mem(a); await g.triggerTiming(a, 'startOfMain'); assert.equal(g.mem(a), m1 + 1);
+  b.field = []; const m2 = g.mem(a); await g.triggerTiming(a, 'startOfMain'); assert.equal(g.mem(a), m2, 'no opposing Digimon → no memory');
+  const w = g.newStack([g.inst(toy, a)], a); w.enteredTurn = 0; a.field.push(w); const m3 = g.mem(a); await g.attack(a, w, 'player'); assert.equal(g.mem(a), m3 - 2);
+  // Granted "[Start of Your Main Phase] This Digimon attacks." and granted [On Deletion]
+  const arm = card({ name: 'Spear Order', type: 'Option', main: '[Main] Then, 1 of your opponent\'s Digimon gains "[Start of Your Main Phase] This Digimon attacks." until the end of their turn.' });
+  const lament = card({ name: 'Wolf Oath', type: 'Option', colors: ['Blue'], main: 'While you have a Tamer with [Rin] in its name, you can use this card without meeting its color requirements. [Main] Until the end of your opponent\'s turn, 1 of your Digimon with [Frost] in its name gains "[On Deletion] You may play 1 Digimon card from your hand without paying the cost."' });
+  for (const d of [arm, lament]) assert.deepEqual(d.manual, [], d.name);
+  a.field.push(cs);   assert.equal(lament.ignoreColorTamer, 'rin'); assert.ok(g.optionColorsOk(a, lament), 'Coach Rin lets it ignore colours');
+  b.field = []; const foe = g.newStack([g.inst(card({ name: 'Brute', level: 4, dp: 5000 }), b)], b); foe.enteredTurn = 0; b.field.push(foe);
+  await g.runAbility(a, arm.abilities[0], null, g.inst(arm, a), {});
+  const sec0 = a.security.length; g.active = b; await g.triggerTiming(b, 'startOfMain'); assert.equal(a.security.length, sec0 - 1, 'forced to attack');
+  g.active = a; a.field = []; const fz = g.newStack([g.inst(wolf, a)], a); a.field.push(fz); a.hand = [g.inst(card({ name: 'Backup', level: 4, dp: 4000 }), a)];
+  await g.runAbility(a, lament.abilities[0], null, g.inst(lament, a), {});
+  await g.deleteStack(fz, { effect: true }); assert.ok(a.field.some((x) => g.top(x).def.name === 'Backup'), 'granted On Deletion played a card');
+});
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

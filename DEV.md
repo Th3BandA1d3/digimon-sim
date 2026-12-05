@@ -24,6 +24,9 @@
   `js/ui/devui.js` (Dev menu), `js/ui/explain.js`, `js/app.js` (screens).
 - Bump `VERSION` in `sw.js` and `APP_VERSION` in `js/devfixes.js` together on every change; add new files to `SHELL`.
 
+- Hold to preview (v1.07): `js/ui/hold.js`. `cardFace` registers each def in `PREVIEW` under `data-pv`; a 380 ms press opens the big view, letting go closes it, and the click after a hold is swallowed.
+- Starter wordings (v1.07): granted abilities in quotes (`grantAb`, kept in `st.temp` and read by `abilitiesOf`), `forceAttack`, `handTrash` / `secRemoved` events, attack events that know their target (`atPlayer` / `atDigimon`), "trash up to N" + `memPerTrashed`, `ignoreColorTamer`, `anyOf` card filters. `runAbility` saves and restores `memo`, so an event inside an effect doesn't wipe it.
+
 ## Tests
 - `node tests/run.mjs` — parser, deck formats, API mapping, rules (memory, digivolve, security, blocking, Piercing,
   Jamming, security Tamers/Options, statics), fixes, and 30 full AI games.

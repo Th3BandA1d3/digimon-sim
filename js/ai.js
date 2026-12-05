@@ -94,6 +94,8 @@ export class AIController {
   async chooseCards(g, pl, cards, prompt, { min = 0, max = 1, kind } = {}) {
     const val = (c) => (c.def.isDigimon ? 10 + LV(c) * 2 : c.def.isTamer ? 9 : 7) + (c.def.dp || 0) / 2000;
     const sorted = [...cards].sort((a, b) => val(b) - val(a));
+    // "Trash up to N" (each one pays off): trash the weakest cards but keep 2 in hand.
+    if (kind === 'discard' && min === 0 && max > 1) return sorted.reverse().slice(0, Math.max(1, Math.min(max, cards.length - 2)));
     if (kind === 'discard') return sorted.reverse().slice(0, Math.max(min, Math.min(max, 1)));
     return sorted.slice(0, Math.max(min, max));
   }

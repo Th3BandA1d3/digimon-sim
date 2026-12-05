@@ -303,3 +303,12 @@ html { touch-action: manipulation; }
 @keyframes fall { to { transform: translateY(110vh) rotate(calc(var(--r) + 540deg)); } }
 :root[data-motion=off] *, :root[data-motion=off] *::before, :root[data-motion=off] *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 @media (min-width: 700px) { :root { --pw: 50px; --ph: 70px; } }
+
+/* Hold to preview */
+.face { -webkit-touch-callout: none; }
+.holdview { position: fixed; inset: 0; z-index: 70; background: #000b; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 16px; opacity: 0; transition: opacity .12s; pointer-events: none; }
+.holdview.on { opacity: 1; }
+.holdcard { max-width: 420px; width: 100%; max-height: 82dvh; overflow: hidden; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 16px; padding: 12px; transform: scale(.94); transition: transform .12s; }
+.holdview.on .holdcard { transform: none; }
+.holdcard .dimg .face { --cw: 180px; --ch: 252px; }
+.holdview > small { color: #fff; opacity: .7; }

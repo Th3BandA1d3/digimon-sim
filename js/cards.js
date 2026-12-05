@@ -67,9 +67,10 @@ export function normText(t) {
   return s.replace(/[ \t]+/g, ' ').replace(/\s*\n\s*/g, '\n').trim();
 }
 export function splitSentences(s) {
-  const out = []; let cur = ''; let depth = 0;
+  const out = []; let cur = ''; let depth = 0; let inQ = false;
   for (let i = 0; i < s.length; i++) {
     const c = s[i]; cur += c;
+    if (c === '"') { inQ = !inQ; if (inQ) depth++; else depth = Math.max(0, depth - 1); }
     if (c === '<' || c === '[') depth++;
     if (c === '>' || c === ']') depth = Math.max(0, depth - 1);
     if ((c === '.' || c === '\n') && depth === 0) { const t = cur.replace(/\n/g, ' ').trim(); if (t && t !== '.') out.push(t); cur = ''; }
@@ -98,6 +99,7 @@ export function parseWho(phrase) {
   take(/ with (\d+) dp or more\b/, (r) => { w.f.minDp = +r[1]; });
   take(/ with the (lowest|highest) dp\b/, (r) => { w.f.pick = r[1] + 'Dp'; });
   take(/ with the (lowest|highest) level\b/, (r) => { w.f.pick = r[1] + 'Level'; });
+  take(/ (lowest|highest) level (?=digimon\b)/, (r) => { w.f.pick = r[1] + 'Level'; });
   take(/ with the (lowest|highest) play cost\b/, (r) => { w.f.pick = r[1] + 'Cost'; });
   take(/ with a play cost (?:of )?(\d+) or (?:less|lower)\b/, (r) => { w.f.maxCost = +r[1]; });
   take(/ play cost (?:of )?(\d+) or (?:less|lower)\b/, (r) => { w.f.maxCost = +r[1]; });
@@ -141,6 +143,8 @@ export function parseCond(c) {
   if ((m = /^you have (\d+) or more digimon$/.exec(c))) return { k: 'myDigimon', min: +m[1] };
   if ((m = /^your opponent has (\d+) or more digimon$/.exec(c))) return { k: 'oppDigimon', min: +m[1] };
   if (/^it'?s your turn$/.test(c)) return { k: 'myTurn' };
+  if (/^your opponent has an? digimon(?: in play)?$/.test(c)) return { k: 'oppDigimon', min: 1 };
+  if (/^you have an? digimon(?: in play)?$/.test(c)) return { k: 'myDigimon', min: 1 };
   if (/^dna digivolving$|^this digimon dna digivolved$/.test(c)) return { k: 'dna' };
   if ((m = /^you have an? \[([^\]]+)\](?: card)? in play$/.exec(c))) return { k: 'haveName', name: m[1].toLowerCase() };
   if ((m = /^you don't have an? \[([^\]]+)\](?: card)? in play$/.exec(c))) return { k: 'haveName', name: m[1].toLowerCase(), not: true };
@@ -156,8 +160,8 @@ export function parseCond(c) {
 // ---------- effect sentences ----------
 const R = [];
 const rule = (re, fn) => R.push([re, fn]);
-const DUR = "(for the turn|until the end of your opponent's turn|until end of turn|this turn)";
-const dur = (d) => (/opponent/.test(d || '') ? 'oppTurn' : 'turn');
+const DUR = "(for the turn|until the end of your opponent's turn|until the end of their turn|until end of turn|this turn)";
+const dur = (d) => (/opponent|their/.test(d || '') ? 'oppTurn' : 'turn');
 const kwKey = (k) => {
   const s = k.toLowerCase().trim(); let m;
   if ((m = /^security a(?:ttack|\.)? ?([+-]\d+)$/.exec(s))) return { sa: +m[1] };
@@ -170,6 +174,25 @@ rule(/^gain (\d+) memory$/, (m) => ({ type: 'memory', n: +m[1] }));
 rule(/^lose (\d+) memory$/, (m) => ({ type: 'memory', n: -m[1] }));
 rule(/^set your memory to (\d+)$/, (m) => ({ type: 'setMemory', n: +m[1] }));
 rule(/^trash (\d+) cards? (?:in|from) your hand$/, (m) => ({ type: 'discard', n: +m[1] }));
+rule(/^trash up to (\d+) cards? (?:in|from) your hand$/, (m) => ({ type: 'discard', n: +m[1], upTo: true }));
+rule(/^for each card trashed by this effect, (gain|lose) (\d+) memory$|^gain (\d+) memory for each card trashed by this effect$/, (m) => ({ type: 'memPerTrashed', n: m[3] ? +m[3] : (m[1] === 'lose' ? -m[2] : +m[2]) }));
+rule(/^(?:this digimon|it) attacks$/, () => ({ type: 'forceAttack' }));
+// "1 of your Digimon with [X] in its name isn't affected by your opponent's Digimon's effects until the end of your opponent's turn"
+rule(new RegExp(`^(.+?) (?:isn't|is not|aren't) affected by (?:your opponent's|their)(?: digimon's)? effects(?: ${DUR})?$`), (m) => {
+  const d = dur(m[2]);
+  if (/^this (?:digimon|card)$/.test(m[1])) return { type: 'grant', self: true, kw: { unaffected: true }, dur: d };
+  const w = parseWho(m[1]); return w && { type: 'grant', who: w, kw: { unaffected: true }, dur: d };
+});
+// "1 of your opponent's Digimon gains "[Start of Your Main Phase] This Digimon attacks." until the end of their turn"
+function grantAb(whoText, quoted, d) {
+  const inner = parseText(quoted.replace(/(^|\[)([a-z])/g, (x, a, b) => a + b.toUpperCase()));
+  if (inner.unhandled.length || inner.abilities.length !== 1 || inner.abilities[0].unhandled.length) return null;
+  const ab = inner.abilities[0];
+  if (/^this (?:digimon|card)$/.test(whoText)) return { type: 'grantAb', self: true, ab, dur: d };
+  const w = parseWho(whoText); return w && { type: 'grantAb', who: w, ab, dur: d };
+}
+rule(new RegExp(`^(.+?) gains? "(.+?)\\.?"(?: ${DUR})?$`), (m) => grantAb(m[1], m[2], dur(m[3])));
+rule(new RegExp(`^${DUR}, (.+?) gains? "(.+?)\\.?"$`), (m) => grantAb(m[2], m[3], dur(m[1])));
 rule(/^your opponent trashes (\d+) cards? (?:in|from) their hand$/, (m) => ({ type: 'oppDiscard', n: +m[1] }));
 rule(/^trash the top (\d+) cards? of your deck$/, (m) => ({ type: 'mill', n: +m[1] }));
 rule(/^<recovery \+(\d+) \(deck\)>$/, (m) => ({ type: 'recovery', n: +m[1] }));
@@ -195,7 +218,7 @@ rule(/^unsuspend (.+)$/, (m) => { if (/^this (digimon|tamer)$/.test(m[1])) retur
 rule(/^return (.+?) to (?:the|its owner's|their owner's|the owner's) hands?$/, (m) => { const w = parseWho(m[1]); return w && { type: 'bounce', who: w }; });
 rule(/^(?:return|place) (.+?) (?:to|at) the bottom of (?:the|its owner's|their owner's) decks?$/, (m) => { const w = parseWho(m[1]); return w && { type: 'bottom', who: w }; });
 rule(/^<de-digivolve (\d+)> (.+)$/, (m) => { const w = parseWho(m[2]); return w && { type: 'deDigivolve', n: +m[1], who: w }; });
-rule(/^reveal the top (\d+) cards? of your deck$/, (m) => ({ type: 'reveal', n: +m[1] }));
+rule(/^reveal the top (\d+) cards? of your deck$|^reveal the top card of your deck$/, (m) => ({ type: 'reveal', n: +(m[1] || 1) }));
 // One "N <kind of card>" phrase from "Add 1 Tamer or Option card with [X] in its text and 1 card with the [Y] trait among them".
 function revealPick(n, s) {
   const f = {};
@@ -228,10 +251,15 @@ function cardDesc(s) {
   if ((m = /^((?:\[[^\]]+\](?: or )?)+)$/.exec(s))) { f.names = [...m[1].matchAll(/\[([^\]]+)\]/g)].map((x) => x[1].toLowerCase()); return f; }
   if (/^(digimon) cards?$/.test(s)) { f.type = 'Digimon'; return f; }
   if (/^tamer cards?$/.test(s)) { f.type = 'Tamer'; return f; }
+  if ((m = /^(digimon|tamer) cards? with \[([^\]]+)\] in (?:its|their) names?$/.exec(s))) { f.type = m[1] === 'tamer' ? 'Tamer' : 'Digimon'; f.nameAny = [m[2].toLowerCase()]; return f; }
   if (/^cards?$/.test(s)) return f;
   return null;
 }
-rule(/^play (\d+) (.+?) from your (hand or trash|hand|trash) without paying (?:the|its) (?:memory )?costs?$/, (m) => { const f = cardDesc(m[2]); return f && { type: 'playFree', from: m[3], n: +m[1], f }; });
+rule(/^play (\d+) (.+?) from your (hand or trash|hand|trash) without paying (?:the|its) (?:memory )?costs?$/, (m) => {
+  const parts = m[2].split(/ or \d+ /);
+  if (parts.length > 1) { const fs = parts.map(cardDesc); return fs.every(Boolean) && { type: 'playFree', from: m[3], n: +m[1], f: { anyOf: fs } }; }
+  const f = cardDesc(m[2]); return f && { type: 'playFree', from: m[3], n: +m[1], f };
+});
 rule(/^play (\d+) (.+?) from your (hand or trash|hand|trash) with the play cost reduced by (\d+)$/, (m) => { const f = cardDesc(m[2]); return f && { type: 'playFree', from: m[3], n: +m[1], f, reduce: +m[4] }; });
 rule(/^return (\d+) (.+?) from your trash to (?:the|your) hand$/, (m) => { const f = cardDesc(m[2].replace(/^card with (?:the )?((?:\[[^\]]+\](?:, | or )?)+) traits?$/, '$1 trait card')); return f && { type: 'recover', n: +m[1], f }; });
 rule(/^play (\d+) (.+?) from your (hand|trash) without paying (?:the|its) (?:memory )?cost$/, (m) => {
@@ -293,6 +321,7 @@ export function parseEffectSentence(sentence) {
   low = low.replace(/^then,? /, '');
   low = low.replace(/^if you do, /, ''); // follows an optional cost: the ability already stops when it isn't paid
   let m;
+  if ((m = /^if (?:it'?s|it is) an? (.+?), add it to (?:the|your) hand$/.exec(low))) { const r = revealPick(1, m[1]); if (r) return { effects: [{ ...r, auto: true }], ok: true }; }
   if ((m = /^if (.+?), (.+)$/.exec(low))) { const c = parseCond(m[1]); if (!c) return { effects: [], ok: false }; cond = c; low = m[2]; }
   if ((m = /^by suspending this (tamer|digimon), (.+)$/.exec(low))) { low = m[2]; cond = { ...(cond || {}), costSuspendSelf: true }; opt = true; }
   if ((m = /^if you do, (.+)$/.exec(low))) low = m[1];
@@ -385,6 +414,10 @@ function parseStatic(body) {
 }
 const EVENT_RE = [
   [/^when this digimon attacks, (.+)$/, 'attack', { self: true }],
+  [/^when this digimon attacks (?:a|your opponent as a|the) player, (.+)$/, 'attack', { self: true, atPlayer: true }],
+  [/^when this digimon attacks (?:a|an|your opponent's) digimon, (.+)$/, 'attack', { self: true, atDigimon: true }],
+  [/^when (?:an effect of yours|one of your effects|your effects?) trash(?:es)? (?:a card|cards) (?:in|from) your hand, (.+)$/, 'handTrash', { mine: true }],
+  [/^when (?:a|either|any) player's security stack is removed from, (.+)$|^when (?:a card is|cards are) removed from (?:a|either player's|any player's) security stack, (.+)$|^when (?:either|any) player's security stack (?:is reduced|decreases), (.+)$/, 'secRemoved', {}],
   [/^when this digimon becomes suspended, (.+)$/, 'suspended', { self: true }],
   [/^when this digimon is deleted, (.+)$/, 'deleted', { self: true }],
   [/^when this digimon blocks, (.+)$/, 'block', { self: true }],
@@ -431,7 +464,7 @@ function parseAbility(tags, body) {
       ab.event = Array.isArray(ev) ? ev[0] : ev; if (Array.isArray(ev)) ab.events = ev; ab.eventWho = { ...who };
       if (who.nameIncl) ab.eventWho.nameIncl = m[1].toLowerCase(); if (who.trait) ab.eventWho.trait = m[1].toLowerCase();
       if (who.minLevel) ab.eventWho.minLevel = +m[1]; if (who.traitList) ab.eventWho.traitAny = [...m[1].matchAll(/\[([^\]]+)\]/g)].map((x) => x[1].toLowerCase());
-      const body = m[m.length - 1];
+      const body = [...m].slice(1).reverse().find((x) => x != null);
       const r = parseEffectText(body.replace(/^[a-z]/, (c) => c.toUpperCase()));
       ab.effects = r.effects; ab.unhandled = r.unhandled.length ? [whole] : []; return ab;
     }
@@ -512,6 +545,7 @@ export function makeDef(raw) {
     mainText = mainText.replace(/\[?\[DigiXros\s*-?\d+\][^\n]*/gi, ' ');
     if ((m = /\[Rule\]\s*Trait: Has \[([^\]]+)\] Type\.?/i.exec(mainText))) { def.traits = [...def.traits, m[1].toLowerCase()]; mainText = mainText.replace(m[0], ' '); }
     if ((m = /While you have a Digimon or Tamer with the \[([^\]]+)\] trait on the field, you can ignore this card's color requirements\.?/i.exec(mainText))) { def.ignoreColor = m[1].toLowerCase(); mainText = mainText.replace(m[0], ' '); }
+    if ((m = /While you have a Tamer with \[([^\]]+)\] in its name,? you can (?:use this card without meeting its|ignore this card's) color requirements\.?/i.exec(mainText))) { def.ignoreColorTamer = m[1].toLowerCase(); mainText = mainText.replace(m[0], ' '); }
     if ((m = /Reduce the memory cost of this card in your hand by 1 for each Digimon your opponent has in play\.?/i.exec(mainText))) { def.optionReduce = 'oppDigimon'; mainText = mainText.replace(m[0], ' '); }
     if ((m = /<Fragment\s*[<"'(]?\s*(\d+)\s*[>"')]?>(?:\s*\([^)]*\))?/i.exec(mainText))) { fragment = +m[1]; mainText = mainText.replace(m[0], ' '); }
     if ((m = /<Overclock\s*\(\[([^\]]+)\] Trait\)>(?:\s*\([^)]*\))?|\[Overclock\s*["']\[([^\]]+)\] Trait["']\](?:\s*\([^)]*\))?/i.exec(mainText))) { overclock = (m[1] || m[2]).toLowerCase(); mainText = mainText.replace(m[0], ' '); }

@@ -5,6 +5,7 @@ import { kwText } from '../engine.js';
 import { getSettings } from '../storage.js';
 import { devOn, recordFound } from '../devfixes.js';
 import { sleep } from '../util.js';
+import { PREVIEW, installHold } from './hold.js';
 
 const COLOR_HEX = { Red: '#e0483e', Blue: '#2f7fd8', Yellow: '#e8c43a', Green: '#3aa35b', Black: '#3b3f46', Purple: '#7d4bbf', White: '#d9dde3', Colorless: '#8a8f96' };
 const bg = (def) => { const cs = def.colors.map((c) => COLOR_HEX[c] || '#777'); return cs.length > 1 ? `linear-gradient(135deg, ${cs.join(', ')})` : cs[0]; };
@@ -15,7 +16,8 @@ export function cardFace(def, { small = false, dp = null, showImg = true } = {})
   const lv = def.level != null ? `<b class="lv">Lv.${def.level}</b>` : `<b class="lv">${h(def.type === 'Digi-Egg' ? 'Egg' : def.type)}</b>`;
   const cost = def.playCost != null ? `<b class="cost">${def.playCost}</b>` : '';
   const d = dp ?? def.dp;
-  return `<div class="face ${small ? 'sm' : ''}" style="--band:${bg(def)}">${img}<div class="ftxt">${cost}${lv}<span class="nm">${h(def.name)}</span>${d != null ? `<b class="dp">${d}</b>` : ''}</div></div>`;
+  const key = `${def.id || ''}|${def.name}`; PREVIEW.set(key, def);
+  return `<div class="face ${small ? 'sm' : ''}" data-pv="${h(key)}" style="--band:${bg(def)}">${img}<div class="ftxt">${cost}${lv}<span class="nm">${h(def.name)}</span>${d != null ? `<b class="dp">${d}</b>` : ''}</div></div>`;
 }
 export function cardDetails(def, extra = '') {
   const kws = kwText(def.kw); const ikws = kwText(def.inhKw);
@@ -31,6 +33,8 @@ export function cardDetails(def, extra = '') {
     ${def.manual.length ? `<p class="warnline">Not automated: ${def.manual.map(h).join(' · ')}</p>` : ''}
     ${extra}</div>`;
 }
+
+installHold((def) => cardDetails(def));
 
 // ---------- the human player's controller: every choice is a prompt on the board or a sheet ----------
 export class HumanController {
