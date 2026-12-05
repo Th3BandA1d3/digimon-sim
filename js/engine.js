@@ -1,7 +1,7 @@
 // Digimon Card Game rules engine (two players). No DOM: runs in the browser and in Node tests.
 // Controllers (human UI, AI) make every choice through async methods; `io` hooks let the UI show logs and manual steps.
 import { uid, makeRng, shuffle } from './util.js';
-import { abilityLabel } from './cards.js';
+import { abilityLabel, tokenDef } from './cards.js';
 
 export const MEM_MAX = 10;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -42,17 +42,30 @@ export class Game {
   allStacks() { return this.players.flatMap((p) => p.field); }
 
   // DP and keywords, including inherited effects, [Your Turn]-style statics and temporary boosts.
+  // Continuous effects a stack's own card text has right now (top card + inherited).
+  liveStatics(st) {
+    const out = []; const owner = st.owner;
+    const live = (ab) => ab.statics && (ab.timings.includes('allTurns') || (ab.timings.includes('yourTurn') && this.active === owner) || (ab.timings.includes('oppTurn') && this.active !== owner));
+    for (const ab of this.top(st).def.abilities) if (live(ab)) out.push(...ab.statics);
+    for (const c of this.sources(st)) for (const ab of c.def.inherited) if (live(ab)) out.push(...ab.statics);
+    return out;
+  }
   statics(st) {
     const out = [];
     const top = this.top(st); const owner = st.owner;
     const live = (ab) => ab.statics && (ab.timings.includes('allTurns') || (ab.timings.includes('yourTurn') && this.active === owner) || (ab.timings.includes('oppTurn') && this.active !== owner));
-    for (const ab of top.def.abilities) if (live(ab)) for (const s of ab.statics) out.push({ s, src: st, self: true });
-    for (const c of this.sources(st)) for (const ab of c.def.inherited) if (live(ab)) for (const s of ab.statics) out.push({ s, src: st, self: true });
+    // A group effect ("all of your other Digimon …") doesn't apply to its own source; "all of your opponent's" never does.
+    const selfOk = (s) => !['noUnsuspend', 'noWD'].includes(s.kind) && (s.kind !== 'group' || (!s.other && s.side !== 'opp' && (!s.f || this.matches(st, s.f))));
+    for (const ab of top.def.abilities) if (live(ab)) for (const s of ab.statics) if (selfOk(s)) out.push({ s, src: st, self: true });
+    for (const c of this.sources(st)) for (const ab of c.def.inherited) if (live(ab)) for (const s of ab.statics) if (selfOk(s)) out.push({ s, src: st, self: true });
     for (const other of this.allStacks()) {
       if (other === st) continue;
       const lv = (ab) => ab.statics && (ab.timings.includes('allTurns') || (ab.timings.includes('yourTurn') && this.active === other.owner) || (ab.timings.includes('oppTurn') && this.active !== other.owner));
-      for (const ab of this.top(other).def.abilities) if (lv(ab)) for (const s of ab.statics) if (s.kind === 'group') {
+      const theirs = [...this.top(other).def.abilities, ...this.sources(other).flatMap((c) => c.def.inherited)];
+      for (const ab of theirs) if (lv(ab)) for (const s of ab.statics) if (s.kind === 'group') {
         const mine = other.owner === st.owner;
+        if (s.f && !this.matches(st, s.f)) continue;
+        if (s.sameName && this.top(other).def.name !== this.top(st).def.name) continue;
         if ((s.side === 'mine' && mine) || (s.side === 'opp' && !mine)) out.push({ s, src: other, self: false });
       }
     }
@@ -76,7 +89,7 @@ export class Game {
   }
   checks(st) { return Math.max(0, 1 + this.kw(st).sa); }
 
-  condMet(pl, c, st) {
+  condMet(pl, c, st, ctx) {
     if (!c) return true;
     const o = this.opp(pl);
     switch (c.k) {
@@ -89,6 +102,11 @@ export class Game {
       case 'oppDigimon': return o.field.filter((s) => this.isDigimon(s)).length >= c.min;
       case 'myTurn': return this.active === pl;
       case 'hand': return pl.hand.length <= c.max;
+      case 'haveName': { const has = pl.field.some((s) => this.top(s).def.name.toLowerCase().includes(c.name)); return c.not ? !has : has; }
+      case 'trashTrait': return pl.trash.some((x) => (!c.type || x.def.type === c.type) && x.def.traits.some((t) => t.includes(c.trait)));
+      case 'subjectLevel': return !!ctx?.subject && (this.top(ctx.subject).def.level || 0) >= c.min;
+      case 'selfTrait': return !!st && this.top(st).def.traits.some((t) => t.includes(c.trait));
+      case 'selfName': return !!st && this.top(st).def.name.toLowerCase().includes(c.name);
       default: return true;
     }
   }
@@ -98,7 +116,11 @@ export class Game {
     for (let i = 0; i < n; i++) { const c = pl.deck.pop(); if (!c) return false; pl.hand.push(c); }
     this.io.changed?.(); return true;
   }
-  trashStack(st) { const pl = st.owner; pl.field = pl.field.filter((x) => x !== st); if (pl.breeding === st) pl.breeding = null; for (const c of st.cards) pl.trash.push(c); }
+  // Tokens leave the game instead of going to the trash (or anywhere else).
+  overflow(st) { for (const c of st.cards) if (c.def.kw?.overflow) { this.gainMem(st.owner, -c.def.kw.overflow); this.log(`${c.def.name}: Overflow — ${st.owner.name} loses ${c.def.kw.overflow} memory.`); } }
+  trashStack(st) { this.overflow(st); const pl = st.owner; pl.field = pl.field.filter((x) => x !== st); if (pl.breeding === st) pl.breeding = null; for (const c of st.cards) if (!c.def.token) pl.trash.push(c); }
+  // Text of a card for "[X] in its text": name and every effect.
+  cardText(def) { return [def.name, def.main, def.inheritedText, def.securityText].join(' ').toLowerCase(); }
 
   // ---------- setup and turns ----------
   async start() {
@@ -127,7 +149,8 @@ export class Game {
     const pl = this.active; const o = this.opp(pl);
     this.turn++; this.phase = 'unsuspend'; this.usedOnce = new Set();
     this.log(`Turn ${this.turn}: ${pl.name}`, 'turn');
-    for (const st of pl.field) st.suspended = false;
+    const locks = this.allStacks().filter((x) => this.liveStatics(x).some((s) => s.kind === 'noUnsuspend'));
+    for (const st of pl.field) if (!locks.some((l) => l !== st)) st.suspended = false;
     for (const st of o.field) if (this.kw(st).reboot) st.suspended = false;
     await this.triggerTiming(pl, 'startOfYourTurn');
     if (this.winner) return;
@@ -158,7 +181,7 @@ export class Game {
     if (opts.length === 1) return;
     const ch = await pl.ctrl.breeding(this, pl, opts);
     if (ch === 'hatch') { const egg = pl.eggs.pop(); pl.breeding = this.newStack([egg], pl); this.log(`${pl.name} hatches ${egg.def.name}.`); this.io.fx?.('hatch', pl.breeding); }
-    else if (ch === 'move') { const st = pl.breeding; pl.breeding = null; pl.field.push(st); this.log(`${pl.name} moves ${this.top(st).def.name} to the battle area.`); this.io.fx?.('move', st); }
+    else if (ch === 'move') { const st = pl.breeding; pl.breeding = null; pl.field.push(st); this.log(`${pl.name} moves ${this.top(st).def.name} to the battle area.`); this.io.fx?.('move', st); this.io.changed?.(); await this.pace('breed'); await this.triggerOn(st, 'whenMoving'); return; }
     this.io.changed?.(); await this.pace('breed');
   }
   async mainPhase(pl) {
@@ -182,8 +205,13 @@ export class Game {
   digivolveTargets(pl, card) {
     const out = [];
     for (const st of [...pl.field, ...(pl.breeding ? [pl.breeding] : [])]) {
-      const t = this.top(st).def; if (!(t.isDigimon || t.isEgg)) continue;
-      for (const e of card.def.evo) if (t.level === e.level && t.colors.some((c) => String(e.color).split(/[\s/]+/).includes(c))) { out.push({ st, cost: e.cost }); break; }
+      const t = this.top(st).def; if (!(t.isDigimon || t.isEgg) || t.token) continue;
+      for (const e of card.def.evo) {
+        const ok = e.name
+          ? t.name.toLowerCase() === e.name.toLowerCase() && (e.level == null || t.level === e.level) && (!e.trait || t.traits.some((x) => x.includes(e.trait)))
+          : t.level === e.level && t.colors.some((c) => String(e.color).split(/[\s/]+/).includes(c));
+        if (ok) { out.push({ st, cost: e.cost }); break; }
+      }
     }
     return out;
   }
@@ -191,16 +219,23 @@ export class Game {
     const acts = [];
     for (const c of pl.hand) {
       const d = c.def;
-      if ((d.isDigimon || d.isTamer) && d.playCost != null) acts.push({ type: 'play', card: c, cost: d.playCost, label: `Play ${d.name} (${d.playCost})` });
+      if ((d.isDigimon || d.isTamer) && d.playCost != null) {
+        acts.push({ type: 'play', card: c, cost: d.playCost, label: `Play ${d.name} (${d.playCost})` });
+        if (d.playReduce && this.candidates(pl, d.playReduce.who, null).length) { const cost = Math.max(0, d.playCost - d.playReduce.n); acts.push({ type: 'play', card: c, cost, reduce: 'delete', label: `Play ${d.name} (${cost}) by deleting one of your Digimon` }); }
+        if (d.playReduceTrash) { const n = Math.min(d.playReduceTrash.max, d.playCost, this.reduceTrashCards(pl, d.playReduceTrash).length); if (n) acts.push({ type: 'play', card: c, cost: d.playCost - n, reduce: 'trash', n, label: `Play ${d.name} (${d.playCost - n}) by returning ${n} card${n > 1 ? 's' : ''} from your trash` }); }
+      }
       if (d.isDigimon) for (const t of this.digivolveTargets(pl, c)) acts.push({ type: 'digivolve', card: c, st: t.st, cost: t.cost, label: `Digivolve ${this.top(t.st).def.name} → ${d.name} (${t.cost})` });
       if (d.isOption && d.playCost != null && this.optionColorsOk(pl, d)) acts.push({ type: 'option', card: c, cost: d.playCost, label: `Use ${d.name} (${d.playCost})` });
     }
     for (const st of pl.field) {
       const top = this.top(st);
       if (this.isDigimon(st) && !st.suspended && top.def.dp != null && (st.enteredTurn < this.turn || this.kw(st).rush)) {
-        acts.push({ type: 'attack', st, target: 'player', label: `Attack with ${top.def.name}` });
-        for (const t of this.opp(pl).field) if (t.suspended && this.isDigimon(t)) acts.push({ type: 'attack', st, target: t, label: `${top.def.name} attacks ${this.top(t).def.name}` });
+        if (!st.temp.some((t) => t.noAttackPlayer)) acts.push({ type: 'attack', st, target: 'player', label: `Attack with ${top.def.name}` });
+        const any = this.kw(st).attackUnsuspended;
+        for (const t of this.opp(pl).field) if ((t.suspended || any) && this.isDigimon(t)) acts.push({ type: 'attack', st, target: t, label: `${top.def.name} attacks ${this.top(t).def.name}` });
       }
+      // <Delay> Options placed in the battle area: trash it (not on the turn it was placed) for its effect.
+      if (top.def.isOption && st.enteredTurn < this.turn) top.def.abilities.forEach((ab, i) => { if (ab.delay) acts.push({ type: 'delay', st, index: i, label: `${top.def.name}: <Delay> ${ab.effects.map(describe).join(', ')}` }); });
       top.def.abilities.forEach((ab, i) => {
         if (!ab.timings.includes('main') || top.def.isOption) return;
         if (ab.once && this.usedOnce.has(`${st.uid}:${top.uid}:${i}`)) return;
@@ -213,23 +248,39 @@ export class Game {
   }
 
   async doAction(pl, a) {
+    if (a.type === 'play' && a.reduce === 'delete') {
+      const d = a.card.def; const [t] = await this.pick(pl, { ...d.playReduce.who, upTo: false }, null, `${d.name}: delete one of your Digimon to reduce the cost`, 'sacrifice');
+      if (!t) return; await this.deleteStack(t, { effect: true, by: pl }); return this.playFromHand(pl, a.card, a.cost);
+    }
+    if (a.type === 'play' && a.reduce === 'trash') {
+      const back = this.reduceTrashCards(pl, a.card.def.playReduceTrash).slice(0, a.n);
+      for (const c of back) { pl.trash = pl.trash.filter((x) => x !== c); pl.deck.unshift(c); }
+      this.log(`${pl.name} returns ${back.length} card${back.length > 1 ? 's' : ''} from the trash to the bottom of the deck.`);
+      return this.playFromHand(pl, a.card, a.cost);
+    }
+    if (a.type === 'delay') {
+      const top = this.top(a.st); const ab = top.def.abilities[a.index];
+      pl.field = pl.field.filter((x) => x !== a.st); pl.trash.push(top); this.log(`${pl.name} trashes ${top.def.name} (<Delay>).`);
+      return this.runAbility(pl, { ...ab, unhandled: ab.unhandled }, null, top, {});
+    }
     if (a.type === 'play') return this.playFromHand(pl, a.card, a.cost);
     if (a.type === 'digivolve') return this.digivolve(pl, a.card, a.st, a.cost);
     if (a.type === 'option') return this.useOption(pl, a.card, a.cost);
     if (a.type === 'attack') return this.attack(pl, a.st, a.target);
     if (a.type === 'activate') { const top = this.top(a.st); const ab = top.def.abilities[a.index]; if (ab.once) this.usedOnce.add(`${a.st.uid}:${top.uid}:${a.index}`); return this.runAbility(pl, ab, a.st, top, {}); }
   }
+  reduceTrashCards(pl, r) { return pl.trash.filter((c) => c.def.traits.some((t) => t.includes(r.trait)) || this.cardText(c.def).includes(r.textIncl)); }
   async playFromHand(pl, card, cost, free = false) {
     pl.hand = pl.hand.filter((c) => c !== card);
     if (!free) this.gainMem(pl, -cost);
-    return this.putIntoPlay(pl, card, free ? ' without paying the cost' : ` for ${cost}`);
+    return this.putIntoPlay(pl, card, free ? ' without paying the cost' : ` for ${cost}`, { byEffect: false });
   }
-  async putIntoPlay(pl, card, how = '') {
+  async putIntoPlay(pl, card, how = '', { byEffect = true } = {}) {
     const st = this.newStack([card], pl); pl.field.push(st);
     this.log(`${pl.name} plays ${card.def.name}${how}.`); this.io.fx?.('play', st); this.io.changed?.();
     await this.pace('play');
     await this.triggerOn(st, 'onPlay');
-    await this.fireEvent('played', st);
+    await this.fireEvent('played', st, null, { byEffect });
     return st;
   }
   async digivolve(pl, card, st, cost, free = false) {
@@ -242,7 +293,8 @@ export class Game {
     await this.draw(pl, 1);
     await this.pace('digivolve');
     if (pl.breeding === st) return st; // effects don't activate in the breeding area
-    await this.triggerOn(st, 'whenDigivolving');
+    const blockWD = this.allStacks().some((x) => this.liveStatics(x).some((s) => s.kind === 'noWD' && s.level === card.def.level));
+    if (blockWD) this.log(`${card.def.name}'s [When Digivolving] effects don't activate.`); else await this.triggerOn(st, 'whenDigivolving');
     await this.fireEvent('digivolve', st);
     return st;
   }
@@ -251,23 +303,43 @@ export class Game {
     this.gainMem(pl, -cost);
     this.log(`${pl.name} uses ${card.def.name}.`); this.io.fx?.('option', card);
     await this.pace('play');
-    for (const ab of card.def.abilities) if (ab.timings.includes('main')) await this.runAbility(pl, ab, null, card, {});
+    let placed = false;
+    for (const ab of card.def.abilities) if (ab.timings.includes('main') && !ab.delay) { const r = await this.runAbility(pl, ab, null, card, {}); if (r?.placed) placed = true; }
     await this.fireEvent('option', null, pl);
-    pl.trash.push(card); this.io.changed?.();
+    if (!placed) pl.trash.push(card); this.io.changed?.();
   }
 
   // ---------- attacking ----------
   async attack(pl, st, target) {
+    try { return await this.attackInner(pl, st, target); } finally { st.temp = st.temp.filter((t) => !t.attack); }
+  }
+  async attackInner(pl, st, target) {
     const o = this.opp(pl);
     st.suspended = true;
     const name = this.top(st).def.name;
     this.log(`${name} attacks ${target === 'player' ? o.name : this.top(target).def.name}!`, 'combat'); this.io.fx?.('attack', st, target);
     await this.pace('attack');
+    // <Alliance>: suspend 1 of your other Digimon; this one gets its DP and <Security A. +1> for the attack.
+    if (this.kw(st).alliance) {
+      const helpers = pl.field.filter((x) => x !== st && !x.suspended && this.isDigimon(x));
+      if (helpers.length && await pl.ctrl.confirm(this, pl, `Alliance: suspend another Digimon to add its DP and <Security A. +1> to ${name}?`, { kind: 'alliance' })) {
+        const h = await pl.ctrl.chooseTarget(this, pl, helpers, `${name}: Alliance — choose a Digimon to suspend`, { kind: 'buff', side: 'mine' });
+        if (h) { h.suspended = true; const add = this.dp(h); st.temp.push({ dp: add, kw: { sa: 1 }, expires: this.turn, attack: true }); this.log(`${this.top(h).def.name} joins the attack (Alliance): +${add} DP and <Security A. +1>.`); }
+      }
+    }
     await this.triggerOn(st, 'whenAttacking');
     await this.fireEvent('attack', st);
     await this.checkDeaths();
     if (!pl.field.includes(st) || this.winner) return;
     if (target !== 'player' && !o.field.includes(target)) { this.log('The attack target is gone.'); return; }
+    // [Counter] <Blast Digivolve>: the defending player may digivolve one of their Digimon for free.
+    for (const c of [...o.hand].filter((x) => x.def.blast)) {
+      const ts = this.digivolveTargets(o, c).map((t) => t.st).filter((t) => o.field.includes(t));
+      if (!ts.length || !(await o.ctrl.confirm(this, o, `Blast Digivolve into ${c.def.name}?`, { kind: 'blast' }))) continue;
+      const t = await o.ctrl.chooseTarget(this, o, ts, `Blast Digivolve: which Digimon becomes ${c.def.name}?`, { kind: 'buff', side: 'mine' });
+      if (t) { await this.digivolve(o, c, t, 0, true); break; }
+    }
+    if (!pl.field.includes(st) || this.winner) return;
     // Block
     const blockers = o.field.filter((b) => b !== target && !b.suspended && this.isDigimon(b) && this.kw(b).blocker);
     if (blockers.length) {
@@ -275,7 +347,7 @@ export class Game {
       if (b && blockers.includes(b)) {
         b.suspended = true; target = b;
         this.log(`${this.top(b).def.name} blocks!`, 'combat'); this.io.fx?.('block', b, st);
-        await this.pace('block'); await this.fireEvent('block', b);
+        await this.pace('block'); await this.fireEvent('block', b); await this.fireEvent('switched', b, o);
       }
     }
     if (!pl.field.includes(st)) return;
@@ -332,6 +404,7 @@ export class Game {
     if (k.armorPurge && st.cards.length > 1 && await pl.ctrl.confirm(this, pl, `Armor Purge: trash ${name} to save the Digimon under it?`, { kind: 'save' })) { pl.trash.push(st.cards.pop()); this.log(`${name} uses Armor Purge.`); return false; }
     if (k.evade && !st.suspended && await pl.ctrl.confirm(this, pl, `Evade: suspend ${name} instead of deleting it?`, { kind: 'save' })) { st.suspended = true; this.log(`${name} evades.`); return false; }
     if (k.barrier && why.battle && !why.security && pl.security.length && await pl.ctrl.confirm(this, pl, `Barrier: trash your top security card to save ${name}?`, { kind: 'save' })) { pl.trash.push(pl.security.pop()); this.log(`${name} uses Barrier.`); return false; }
+    if (await this.preventLeave(st)) return false;
     const hadSources = st.cards.length > 1; const top = this.top(st);
     this.log(`${name} is deleted.`, 'delete'); this.io.fx?.('delete', st);
     this.opp(pl).stats.deleted++;
@@ -343,6 +416,27 @@ export class Game {
     await this.fireEvent('deleted', st);
     if (k.fortitude && hadSources) { pl.trash = pl.trash.filter((c) => c !== top); this.log(`${top.def.name} returns with Fortitude.`); await this.putIntoPlay(pl, top, ' (Fortitude)'); }
     return true;
+  }
+  // "[All Turns] [Once Per Turn] When this Digimon would leave the battle area, by deleting 1 of your other [X], it doesn't leave."
+  async preventLeave(st) {
+    const pl = st.owner; const top = this.top(st);
+    const abs = [];
+    top.def.abilities.forEach((ab, i) => { if (ab.saveLeave) abs.push({ ab, key: `${st.uid}:${top.uid}:L${i}` }); });
+    for (const c of this.sources(st)) c.def.inherited.forEach((ab, i) => { if (ab.saveLeave) abs.push({ ab, key: `${st.uid}:${c.uid}:iL${i}` }); });
+    for (const { ab, key } of abs) {
+      if (ab.once && this.usedOnce.has(key)) continue;
+      if (ab.saveLeave.textIncl && !this.cardText(top.def).includes(ab.saveLeave.textIncl)) continue;
+      const list = this.candidates(pl, { ...ab.saveLeave.who, f: { ...ab.saveLeave.who.f, other: true } }, st);
+      if (!list.length) continue;
+      if (!(await pl.ctrl.confirm(this, pl, `${top.def.name} would leave the battle area. Delete another Digimon so it stays?`, { kind: 'save' }))) continue;
+      const pick = await pl.ctrl.chooseTarget(this, pl, list, `${top.def.name}: delete one of your Digimon so it stays`, { kind: 'sacrifice', side: 'mine' });
+      if (!pick) continue;
+      if (ab.once) this.usedOnce.add(key);
+      this.log(`${top.def.name} stays: ${this.top(pick).def.name} is deleted instead.`);
+      await this.deleteStack(pick, { effect: true, by: pl });
+      return true;
+    }
+    return false;
   }
   async checkDeaths() {
     for (let i = 0; i < 5; i++) {
@@ -357,7 +451,7 @@ export class Game {
     const out = [];
     const top = this.top(st);
     top.def.abilities.forEach((ab, i) => { if (ab.timings.includes(timing) && !ab.event) out.push({ ab, card: top, key: `${st.uid}:${top.uid}:${i}` }); });
-    if (!['onPlay', 'whenDigivolving'].includes(timing)) for (const c of this.sources(st)) c.def.inherited.forEach((ab, i) => { if (ab.timings.includes(timing) && !ab.event) out.push({ ab, card: c, key: `${st.uid}:${c.uid}:i${i}` }); });
+    if (!['onPlay', 'whenDigivolving', 'whenMoving'].includes(timing)) for (const c of this.sources(st)) c.def.inherited.forEach((ab, i) => { if (ab.timings.includes(timing) && !ab.event) out.push({ ab, card: c, key: `${st.uid}:${c.uid}:i${i}` }); });
     return out;
   }
   async triggerOn(st, timing) {
@@ -371,19 +465,25 @@ export class Game {
     for (const st of [...pl.field]) await this.triggerOn(st, timing);
   }
   // [Your Turn] When one of your Digimon digivolves, … — abilities waiting for an event.
-  async fireEvent(ev, subject, actor) {
+  async fireEvent(ev, subject, actor, info = {}) {
     for (const st of [...this.allStacks()]) {
       const live = (ab) => ab.timings.includes('allTurns') || (ab.timings.includes('yourTurn') && this.active === st.owner) || (ab.timings.includes('oppTurn') && this.active !== st.owner);
       const list = [];
       const top = this.top(st);
-      top.def.abilities.forEach((ab, i) => { if (ab.event === ev && live(ab)) list.push({ ab, card: top, key: `${st.uid}:${top.uid}:e${i}` }); });
-      for (const c of this.sources(st)) c.def.inherited.forEach((ab, i) => { if (ab.event === ev && live(ab)) list.push({ ab, card: c, key: `${st.uid}:${c.uid}:ie${i}` }); });
+      const is = (ab) => (ab.event === ev || ab.events?.includes(ev)) && live(ab);
+      top.def.abilities.forEach((ab, i) => { if (is(ab)) list.push({ ab, card: top, key: `${st.uid}:${top.uid}:e${i}` }); });
+      for (const c of this.sources(st)) c.def.inherited.forEach((ab, i) => { if (is(ab)) list.push({ ab, card: c, key: `${st.uid}:${c.uid}:ie${i}` }); });
       for (const { ab, card, key } of list) {
         const w = ab.eventWho || {};
         const owner = subject ? subject.owner : actor;
         if (w.self && subject !== st) continue;
         if (w.mine && owner !== st.owner) continue;
         if (w.opp && owner === st.owner) continue;
+        if (w.other && subject === st) continue;
+        if (w.byEffect && !info.byEffect) continue;
+        if (w.sameName && !(subject && this.top(subject).def.name === top.def.name)) continue;
+        if (w.nameIncl && !(subject && this.top(subject).def.name.toLowerCase().includes(w.nameIncl))) continue;
+        if (w.trait && !(subject && this.top(subject).def.traits.some((t) => t.includes(w.trait)))) continue;
         if (ab.once) { if (this.usedOnce.has(key)) continue; this.usedOnce.add(key); }
         if (!st.owner.field.includes(st)) continue;
         await this.runAbility(st.owner, ab, st, card, { subject });
@@ -401,12 +501,13 @@ export class Game {
       if (this.winner) break;
       if (e.cond) {
         if (e.cond.costSuspendSelf) { if (!st || st.suspended || !pl.field.includes(st)) break; }
-        if (e.cond.k && !this.condMet(pl, e.cond, st)) break;
+        if (e.cond.k && !this.condMet(pl, e.cond, st, ctx)) break;
       }
       if (e.optional && !(await pl.ctrl.confirm(this, pl, `${card.def.name}: ${describe(e)}?`, { kind: 'optional', effect: e }))) break;
       if (e.cond?.costSuspendSelf) st.suspended = true;
       const r = await this.effect(pl, e, st, card, ctx);
       if (r?.placed) res.placed = true;
+      if (r?.stop) break;
       await this.checkDeaths();
       this.io.changed?.();
     }
@@ -415,6 +516,9 @@ export class Game {
   matches(st, f, viewer, source) {
     const top = this.top(st).def;
     if (f.kind === 'digimon' && !this.isDigimon(st)) return false;
+    if (f.kind === 'any' && !(this.isDigimon(st) || top.isTamer)) return false;
+    if (f.kwAny && !f.kwAny.some((k) => this.kw(st)[k])) return false;
+    if (f.maxCostPer && viewer) { const extra = viewer.field.filter((x) => this.top(x).def.name.toLowerCase().includes(f.maxCostPer.name)).length * f.maxCostPer.n; if (!((top.playCost ?? 0) <= (f.maxCost ?? 0) + extra)) return false; }
     if (f.kind === 'tamer' && !top.isTamer) return false;
     if (f.other && st === source) return false;
     if (f.suspended && !st.suspended) return false;
@@ -433,9 +537,9 @@ export class Game {
   }
   candidates(pl, w, source) {
     const side = w.side === 'opp' ? this.opp(pl) : pl;
-    let list = side.field.filter((st) => this.matches(st, w.f, pl, source));
+    let list = side.field.filter((st) => this.matches(st, w.f.maxCostPer ? { ...w.f, maxCost: undefined } : w.f, pl, source) && (!w.f.maxCostPer || this.matches(st, { maxCostPer: w.f.maxCostPer, maxCost: w.f.maxCost }, pl, source)));
     if (w.f.pick) {
-      const key = /Dp/.test(w.f.pick) ? (s) => this.dp(s) : (s) => this.top(s).def.level || 0;
+      const key = /Dp/.test(w.f.pick) ? (s) => this.dp(s) : /Cost/.test(w.f.pick) ? (s) => this.top(s).def.playCost ?? 0 : (s) => this.top(s).def.level || 0;
       const best = list.reduce((b, s) => (b == null ? key(s) : /lowest/.test(w.f.pick) ? Math.min(b, key(s)) : Math.max(b, key(s))), null);
       list = list.filter((s) => key(s) === best);
     }
@@ -494,7 +598,9 @@ export class Game {
         for (const t of ts) {
           const owner = t.owner; const top = this.top(t);
           owner.field = owner.field.filter((x) => x !== t);
+          this.overflow(t);
           for (const c of this.sources(t)) owner.trash.push(c);
+          if (top.def.token) { this.log(`${top.def.name} token leaves the game.`); continue; }
           if (e.type === 'bounce') owner.hand.push(top); else owner.deck.unshift(top);
           this.log(`${top.def.name} returns to ${e.type === 'bounce' ? `${owner.name}'s hand` : `the bottom of ${owner.name}'s deck`}.`);
         }
@@ -507,7 +613,7 @@ export class Game {
       }
       case 'reveal': { this.memo.revealed = []; for (let i = 0; i < e.n; i++) { const c = pl.deck.pop(); if (c) this.memo.revealed.push(c); } this.log(`${pl.name} reveals ${this.memo.revealed.map((c) => c.def.name).join(', ') || 'nothing'}.`); return; }
       case 'revealAdd': {
-        const ok = (this.memo.revealed || []).filter((c) => (!e.f.type || c.def.type === e.f.type) && (!e.f.color || c.def.colors.includes(e.f.color)) && (!e.f.trait || c.def.traits.some((t) => t.includes(e.f.trait))) && (!e.f.nameIncl || c.def.name.toLowerCase().includes(e.f.nameIncl)));
+        const ok = (this.memo.revealed || []).filter((c) => (!e.f.type || c.def.type === e.f.type) && (!e.f.types || e.f.types.includes(c.def.type)) && (!e.f.textIncl || this.cardText(c.def).includes(e.f.textIncl)) && (!e.f.color || c.def.colors.includes(e.f.color)) && (!e.f.trait || c.def.traits.some((t) => t.includes(e.f.trait))) && (!e.f.nameIncl || c.def.name.toLowerCase().includes(e.f.nameIncl)));
         if (!ok.length) return;
         const cs = await pl.ctrl.chooseCards(this, pl, ok, 'Add to your hand', { min: 0, max: e.n, kind: 'take' });
         for (const c of cs) { pl.hand.push(c); this.memo.revealed = this.memo.revealed.filter((x) => x !== c); this.log(`${pl.name} adds ${c.def.name} to their hand.`); }
@@ -516,14 +622,72 @@ export class Game {
       case 'revealRest': { for (const c of this.memo.revealed || []) (e.where === 'bottom' ? pl.deck.unshift(c) : pl.trash.push(c)); this.memo.revealed = []; return; }
       case 'playFree': {
         const zone = e.from === 'hand' ? pl.hand : pl.trash;
-        const ok = zone.filter((c) => c.def.type === e.f.type && (e.f.maxLevel == null || c.def.level <= e.f.maxLevel) && (e.f.level == null || c.def.level === e.f.level) && (!e.f.color || c.def.colors.includes(e.f.color)) && (e.f.maxCost == null || c.def.playCost <= e.f.maxCost) && (!e.f.trait || c.def.traits.some((t) => t.includes(e.f.trait))) && (!e.f.name || c.def.name.toLowerCase() === e.f.name));
+        const ok = zone.filter((c) => (!e.f.type || c.def.type === e.f.type) && (e.f.maxLevel == null || c.def.level <= e.f.maxLevel) && (e.f.level == null || c.def.level === e.f.level) && (!e.f.color || c.def.colors.includes(e.f.color)) && (e.f.maxCost == null || c.def.playCost <= e.f.maxCost) && (!e.f.trait || c.def.traits.some((t) => t.includes(e.f.trait))) && (!e.f.name || c.def.name.toLowerCase() === e.f.name));
         if (!ok.length) return;
         const cs = await pl.ctrl.chooseCards(this, pl, ok, 'Play without paying the cost', { min: 0, max: e.n, kind: 'play' });
         for (const c of cs) { if (e.from === 'hand') pl.hand = pl.hand.filter((x) => x !== c); else pl.trash = pl.trash.filter((x) => x !== c); await this.putIntoPlay(pl, c, ' without paying the cost'); }
         return;
       }
+      case 'token': {
+        for (let i = 0; i < e.n; i++) { const c = this.inst(tokenDef(e.name), pl); await this.putIntoPlay(pl, c, ' (token)'); }
+        return;
+      }
+      case 'noAttackPlayer': {
+        const ts = await this.pick(pl, e.who, st, `${name}: choose a Digimon that can't attack players`, 'debuff');
+        for (const t of ts) { t.temp.push({ noAttackPlayer: true, expires: e.dur === 'oppTurn' && this.active === pl ? this.turn + 1 : this.turn }); this.log(`${this.top(t).def.name} can't attack players.`); }
+        return;
+      }
+      case 'deleteTotal': {
+        let left = e.n; const picked = [];
+        for (;;) {
+          const list = o.field.filter((t) => this.isDigimon(t) && !picked.includes(t) && (this.top(t).def.playCost ?? 0) <= left);
+          if (!list.length) break;
+          const t = await pl.ctrl.chooseTarget(this, pl, list, `${name}: delete Digimon with a total play cost up to ${e.n} (${left} left)`, { optional: true, kind: 'delete', side: 'opp' });
+          if (!t) break; picked.push(t); left -= this.top(t).def.playCost ?? 0;
+        }
+        for (const t of picked) await this.deleteStack(t, { effect: true, by: pl });
+        return;
+      }
+      case 'placeSelf': {
+        if (!card.def.isOption) return;
+        pl.hand = pl.hand.filter((x) => x !== card);
+        const ps = this.newStack([card], pl); pl.field.push(ps); this.log(`${card.def.name} is placed in ${pl.name}'s battle area.`);
+        return { placed: true };
+      }
+      case 'suspendAll': {
+        for (const t of this.allStacks()) if (t !== st && (this.isDigimon(t) || this.top(t).def.isTamer)) t.suspended = true;
+        this.log(`${name} suspends all other Digimon and Tamers.`); return;
+      }
+      case 'memPerSuspended': { const n = this.allStacks().filter((t) => t.suspended && (this.isDigimon(t) || this.top(t).def.isTamer)).length; const g = Math.floor(n / e.per) * e.n; if (g) { this.gainMem(pl, g); this.log(`${pl.name} gains ${g} memory.`); } return; }
+      case 'secPerSuspended': { const n = Math.floor(this.allStacks().filter((t) => t.suspended && (this.isDigimon(t) || this.top(t).def.isTamer)).length / e.per); for (let i = 0; i < n; i++) { const c = o.security.pop(); if (c) { o.trash.push(c); this.log(`${name} trashes ${o.name}'s top security card.`); } } return; }
+      case 'blast': return;
+      case 'costDelete': {
+        const list = this.candidates(pl, e.who, st);
+        if (!list.length) { this.log(`${name}: nothing to delete, so the effect doesn't happen.`); return { stop: true }; }
+        const ts = await this.pick(pl, { ...e.who, upTo: false }, st, `${name}: choose a Digimon to delete`, 'sacrifice');
+        if (!ts.length) return { stop: true };
+        let gone = 0; for (const t of ts) if (await this.deleteStack(t, { effect: true, by: pl })) gone++;
+        return gone ? undefined : { stop: true };
+      }
+      case 'digivolveInto': {
+        if (!st || !pl.field.includes(st)) return;
+        const lv = this.top(st).def.level || 0;
+        const ok = pl.hand.filter((c) => c.def.isDigimon && c.def.name.toLowerCase().includes(e.name) && (e.ignore || (c.def.level || 0) === lv + 1));
+        if (!ok.length) { this.log(`${name}: no ${e.name} to digivolve into.`); return; }
+        const [c] = await pl.ctrl.chooseCards(this, pl, ok, `Digivolve ${this.top(st).def.name} into…`, { min: 1, max: 1, kind: 'play' });
+        if (!c) return;
+        const cost = e.free ? 0 : e.cost ?? (c.def.evo[0]?.cost ?? 0);
+        await this.digivolve(pl, c, st, cost, e.free);
+        return;
+      }
+      case 'activateTiming': {
+        if (!st || !pl.field.includes(st)) return;
+        const top = this.top(st); const abs = top.def.abilities.filter((ab) => ab.timings.includes(e.timing));
+        if (abs.length) await this.runAbility(pl, abs[0], st, top, {});
+        return;
+      }
       case 'playSelf': if (ctx.security) { await this.putIntoPlay(pl, card, ' from security'); return { placed: true }; } return;
-      case 'activateMain': for (const ab of card.def.abilities) if (ab.timings.includes('main')) await this.runAbility(pl, ab, null, card, {}); return;
+      case 'activateMain': { let placed = false; for (const ab of card.def.abilities) if (ab.timings.includes('main') && !ab.delay) { const r = await this.runAbility(pl, ab, null, card, ctx); if (r?.placed) placed = true; } return placed ? { placed: true } : undefined; }
       case 'toHand': if (ctx.security) { pl.hand.push(card); this.log(`${card.def.name} goes to ${pl.name}'s hand.`); return { placed: true }; } return;
       default: this.log(`(${name}: "${e.type}" isn't automated yet.)`);
     }

@@ -11,6 +11,12 @@
   Fortitude, [On Deletion]), `statics` / `dp` / `kw` (inherited effects, continuous effects, temporary boosts with an
   `expires` turn), `triggerOn`, `fireEvent`, `runAbility` → `effect`.
   A stack is `{ cards: [bottom … top], suspended, enteredTurn, temp }`.
+- Tokens: `play N [Name] Token` (stats from the reminder text, kept in `TOKENS` in js/cards.js); tokens leave the game
+  instead of going anywhere. Cost prefixes: "By deleting …, ", "suspend this Tamer to …"; play-cost reductions
+  (`playReduce`, `playReduceTrash`); `<Delay>` Options (`ab.delay`, `placeSelf`); `<Blast Digivolve>`; Overflow; Alliance.
+- `js/analysis.js` — Deck Lab stats (levels, costs, colours, roles, opening-hand odds, digivolution gaps).
+- Dev → Decks checks a deck card by card and sends it to Claude as a GitHub issue ("Deck check: …", labels `rule-fix`,
+  `my-deck`): build every ⚠ card in generally, test with the full list, then close the issue.
 - `js/ai.js` — `AIController('normal' | 'easy')`, `GoldfishController`.
 - `js/carddb.js` — DigimonCard.io lookups (batched card numbers, ~1 request/0.8 s), IndexedDB cache, `fromApi`.
 - `js/data/demo.js` — invented demo cards and decks (offline play, tests).

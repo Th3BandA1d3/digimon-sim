@@ -2,7 +2,7 @@
 // builder, and sending a fix to Claude as a GitHub issue. Safe to import in Node (no DOM).
 import { SHIPPED_FIXES } from './rulefixes.js';
 
-export const APP_VERSION = 'v4'; // keep in step with VERSION in sw.js
+export const APP_VERSION = 'v5'; // keep in step with VERSION in sw.js
 export const REPO = 'Th3BandA1d3/digimon-sim';
 const FIXES = 'digisim.dev.fixes.v1';
 const FOUND = 'digisim.dev.found.v1';
@@ -179,4 +179,24 @@ export async function sentStatus(numbers) {
 }
 export function exportBundle() {
   return { kind: 'digimon-sim-fixes', appVersion: APP_VERSION, exported: new Date().toISOString(), fixes: localFixes(), unfixed: listFound().filter((f) => !fixFor(f.text)).slice(0, 80) };
+}
+
+// ---------- deck checks sent to Claude (same as Commander Realms) ----------
+export function deckListText(rows) { return rows.map((r) => `${r.qty || 1} ${r.name} ${r.id}`).join('\n'); }
+export function deckIssue(title, rows, note = '') {
+  const bad = rows.filter((r) => r.texts.length);
+  const list = bad.map((r) => `- **${r.name}** (${r.id}): ${r.texts.join(' | ')}`).join('\n');
+  const full = `<details><summary>Full deck list (${rows.reduce((n, r) => n + (r.qty || 1), 0)} cards, for test games)</summary>\n\n\`\`\`\n${deckListText(rows)}\n\`\`\`\n</details>`;
+  const body = [`Deck check from the Dev menu (app ${APP_VERSION}): **${title}** — ${bad.length ? `${bad.length} of ${rows.length} cards have text the game doesn't automate.` : `all ${rows.length} cards are automated; please keep testing this deck.`}`,
+    note ? `**Note for Claude:** ${note}` : '', list, full, '_Card text and the rules win over this list._'].filter(Boolean).join('\n\n');
+  return { title: bad.length ? `Deck check: ${title} — ${bad.length} card${bad.length === 1 ? '' : 's'}` : `Deck list: ${title} — all automated`, body, labels: ['rule-fix', 'my-deck'] };
+}
+export async function sendIssue(issue) {
+  const url = `https://github.com/${REPO}/issues/new?labels=${encodeURIComponent(issue.labels.join(','))}&title=${encodeURIComponent(issue.title)}&body=${encodeURIComponent(issue.body.slice(0, 6500))}`;
+  if (!ghToken()) return { ok: true, manual: true, url, cut: issue.body.length > 6500 };
+  try {
+    const r = await fetch(`https://api.github.com/repos/${REPO}/issues`, { method: 'POST', headers: { Authorization: `Bearer ${ghToken()}`, Accept: 'application/vnd.github+json' }, body: JSON.stringify(issue) });
+    if (r.ok) { const j = await r.json(); return { ok: true, number: j.number, url: j.html_url }; }
+    return { ok: false, error: `GitHub said ${r.status}${r.status === 401 ? ' (token not accepted)' : ''}` };
+  } catch { return { ok: false, error: 'No connection to GitHub' }; }
 }

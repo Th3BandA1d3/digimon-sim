@@ -224,3 +224,13 @@ dl.syntax dt { font-weight: 700; margin-top: 10px; } dl.syntax dd { margin: 2px 
 .cardlog li b { min-width: 0; flex: 1; } .cardlog li small { color: var(--muted); }
 .cardlog li.them b { color: var(--warn); }
 @media (prefers-reduced-motion: reduce) { .turnbanner { animation-duration: .01s; } .stack.fx-digivolve::after { display: none; } }
+
+/* Deck Lab */
+.labstats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.labstats div { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 8px; text-align: center; }
+.labstats b { display: block; font-size: 22px; } .labstats small { color: var(--muted); }
+.labbars { display: flex; gap: 4px; align-items: flex-end; height: 110px; padding: 4px 0; }
+.labbars .lb { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; height: 100%; font-size: 11px; }
+.labbars .lb i { width: 100%; background: var(--accent); border-radius: 4px 4px 0 0; min-height: 2px; }
+.labbars .lb small { color: var(--muted); }
+.labroles { list-style: none; padding: 0; margin: 0; } .labroles li { display: flex; justify-content: space-between; padding: 6px 2px; border-bottom: 1px solid var(--line); font-size: 14px; }

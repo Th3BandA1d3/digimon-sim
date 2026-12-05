@@ -139,6 +139,94 @@ await test('rule fixes: sentence-level and whole-ability replacements', () => {
   setPreviewFix(null);
 });
 
+await test('tokens: play, stats from reminder text, leave the game, no digivolving onto them', async () => {
+  const g = newGame(); await g.start(); const [a, b] = g.players; g.active = a; g.turn = 3; g.setMem(a, 3);
+  const spawner = card({ name: 'Glitchling', level: 3, dp: 2000, playCost: 3, main: '[On Play] You may play 1 [Bugmon] Token without paying the cost. (Digimon/Cost 9/Lv.5/White/Ultimate/Virus/Glitch/4000 DP)' });
+  assert.deepEqual(spawner.manual, []);
+  const c = g.inst(spawner, a); a.hand.push(c);
+  await g.doAction(a, { type: 'play', card: c, cost: 3 });
+  const tok = a.field.find((s) => g.top(s).def.token);
+  assert.ok(tok, 'a token was played'); assert.equal(g.top(tok).def.name, 'Bugmon'); assert.equal(g.dp(tok), 4000); assert.equal(g.top(tok).def.level, 5);
+  assert.ok(g.top(tok).def.traits.includes('glitch'));
+  const up = g.inst(card({ name: 'Bigger', level: 6, dp: 9000, colors: ['White'], evo: [{ color: 'White', level: 5, cost: 1 }] }), a);
+  assert.equal(g.digivolveTargets(a, up).filter((t) => t.st === tok).length, 0, "can't digivolve onto a token");
+  const trash0 = a.trash.length; await g.deleteStack(tok, { effect: true });
+  assert.ok(!a.field.includes(tok)); assert.equal(a.trash.length, trash0, 'token left the game, not the trash');
+});
+await test('Diaboromon-style wordings: had-trait on deletion, played events, cost deletion, leave protection, lowest play cost', async () => {
+  // Invented cards using the same sentence shapes as the real Diaboromon line.
+  const egg = card({ name: 'Wormy', level: 3, dp: 1000, colors: ['Black'], traits: ['Glitch'], inherited: '[On Deletion] If this Digimon had the [Glitch] trait, you may play 1 [Bugmon] Token without paying the cost.' });
+  const boss = card({ name: 'Bugmon Prime', level: 6, dp: 12000, colors: ['Black'], traits: ['Glitch'], main: "[All Turns] [Once Per Turn] When any of your other Digimon with the [Glitch] trait are played, delete 1 of your opponent's Digimon with the lowest play cost.\n[All Turns] All of your other Digimon with [Bugmon] in its name gain <Jamming> and <Blocker>." });
+  const mid = card({ name: 'Crawlmon', level: 5, dp: 7000, colors: ['Black'], traits: ['Glitch'], main: '[On Play] [When Digivolving] By deleting 1 of your Digimon with [Bugmon] in its name, this Digimon may digivolve into [Bugmon] in your hand without paying the cost.', inherited: "[All Turns] [Once Per Turn] When one of your other Digimon with [Bugmon] in its name is played, <De-Digivolve 1> 1 of your opponent's Digimon." });
+  const keeper = card({ name: 'Keepmon', level: 3, dp: 1000, colors: ['Black'], inherited: '[All Turns] [Once Per Turn] When this Digimon with [Bugmon] in its text would leave the battle area, by deleting 1 of your other [Bugmon], it doesn\'t leave.' });
+  const finder = card({ name: 'Findmon', level: 3, dp: 1000, colors: ['Black'], main: '[On Play] Reveal the top 3 cards of your deck. Add 1 Tamer or Option card with [Bugmon] in its text and 1 card with the [Glitch] trait among them to the hand. Trash the rest.' });
+  for (const d of [egg, boss, mid, keeper, finder]) assert.deepEqual(d.manual, [], d.name);
+  assert.equal(boss.abilities[1].statics[0].f.nameIncl, 'bugmon');
+  const tokenMaker = card({ name: 'Spawnmon', level: 3, dp: 1000, main: '[On Play] You may play 1 [Bugmon] Token without paying the cost. (Digimon/Cost 14/Lv.6/White/Mega/Unknown/Glitch/3000 DP)' });
+
+  const g = newGame(); await g.start(); const [a, b] = g.players; g.active = a; g.turn = 3; g.setMem(a, 10);
+  b.field = []; const cheap = place(g, b, 'DEMO-B02'); const pricey = place(g, b, 'DEMO-B05');
+  const bossSt = g.newStack([g.inst(boss, a)], a); a.field.push(bossSt);
+  // played event with a trait filter → deletes the opponent's lowest play cost Digimon
+  const sp = g.inst(tokenMaker, a); a.hand.push(sp); await g.doAction(a, { type: 'play', card: sp, cost: 3 });
+  const tok = a.field.find((s) => g.top(s).def.token);
+  assert.ok(tok); assert.ok(!b.field.includes(cheap), 'lowest play cost deleted'); assert.ok(b.field.includes(pricey));
+  assert.ok(g.kw(tok).jamming && g.kw(tok).blocker, 'group keywords by name'); assert.ok(!g.kw(bossSt).blocker, 'not the source itself');
+  // had-trait on deletion (inherited) → plays a token
+  const wormSt = g.newStack([g.inst(egg, a), g.inst(card({ name: 'Lv4', level: 4, dp: 4000, traits: ['Glitch'] }), a)], a); a.field.push(wormSt);
+  const n0 = a.field.filter((s) => g.top(s).def.token).length;
+  await g.deleteStack(wormSt, { effect: true });
+  assert.equal(a.field.filter((s) => g.top(s).def.token).length, n0 + 1, 'had the trait → token');
+  // cost deletion + digivolve into from hand
+  const crawl = g.inst(mid, a); const prime = g.inst(card({ name: 'Bugmon Omega', level: 6, dp: 11000, colors: ['Black'] }), a); a.hand.push(crawl, prime);
+  const tokens0 = a.field.filter((s) => g.top(s).def.token).length;
+  const crawlSt = await g.playFromHand(a, crawl, 0);
+  assert.equal(g.top(crawlSt).def.name, 'Bugmon Omega', 'digivolved for free'); assert.equal(a.field.filter((s) => g.top(s).def.token).length, tokens0 - 1, 'a token paid for it');
+  // leave protection: a stack with Keepmon under it survives by deleting another Bugmon
+  const kept = g.newStack([g.inst(keeper, a), g.inst(card({ name: 'Bugmon Rex', level: 6, dp: 11000, colors: ['Black'] }), a)], a); a.field.push(kept);
+  const before = a.field.filter((s) => g.top(s).def.name.includes('Bugmon') && s !== kept).length;
+  assert.equal(await g.deleteStack(kept, { effect: true }), false); assert.ok(a.field.includes(kept));
+  assert.equal(a.field.filter((s) => g.top(s).def.name.includes('Bugmon') && s !== kept).length, before - 1);
+  // reveal: "1 Tamer or Option card with [X] in its text and 1 card with the [Y] trait"
+  const opt = g.inst(card({ name: 'Bug Burst', type: 'Option', main: '[Main] Play 1 [Bugmon] Token.' }), a); const gl = g.inst(card({ name: 'Glitchy', traits: ['Glitch'] }), a); const junk = g.inst(card({ name: 'Junk' }), a);
+  a.deck.push(junk, gl, opt); const h0 = a.hand.length; const fs = g.inst(finder, a); a.hand.push(fs); await g.playFromHand(a, fs, 0);
+  assert.equal(a.hand.length, h0 + 2); assert.ok(a.hand.includes(opt) && a.hand.includes(gl)); assert.ok(a.trash.includes(junk));
+});
+
+await test('same-name inherited effects, play-cost reductions, <Delay> Options, Overflow, Blast Digivolve', async () => {
+  const g = newGame(); await g.start(); const [a, b] = g.players; g.active = a; g.turn = 3; g.setMem(a, 10);
+  a.field = []; b.field = [];
+  // "When you play another Digimon with the same name as this Digimon, gain 1 memory" on a source card
+  const src = card({ name: 'Grub', level: 4, dp: 4000, inherited: '[Your Turn] When you play another Digimon with the same name as this Digimon, gain 1 memory.' });
+  const big = card({ name: 'Bugmon', level: 6, dp: 11000 }); const st = g.newStack([g.inst(src, a), g.inst(big, a)], a); a.field.push(st);
+  g.setMem(a, 3); const m0 = g.mem(a); await g.effect(a, { type: 'token', n: 1, name: 'Bugmon' }, st, st.cards[1], {});
+  assert.equal(g.mem(a), m0 + 1, 'token named like the top card triggers it');
+  // "you may delete 1 of your [Bugmon] to reduce this card's play cost by 12"
+  const giant = card({ name: 'Giant', level: 7, dp: 15000, playCost: 15, main: "When you would play this card from your hand, you may delete 1 of your [Bugmon] to reduce this card's play cost by 12. <Rush>" });
+  assert.deepEqual(giant.manual, []); assert.ok(giant.kw.rush);
+  const gc = g.inst(giant, a); a.hand.push(gc);
+  const cheap = g.legalActions(a).find((x) => x.card === gc && x.reduce === 'delete'); assert.equal(cheap.cost, 3);
+  const nBug = a.field.filter((x) => g.top(x).def.name === 'Bugmon').length; g.setMem(a, 5);
+  await g.doAction(a, cheap); assert.equal(a.field.filter((x) => g.top(x).def.name === 'Bugmon').length, nBug - 1); assert.equal(g.mem(a), 2);
+  // <Delay> Option: placed in the battle area, trashed next turn for memory
+  const boost = card({ name: 'Boost', type: 'Option', playCost: 1, colors: ['Black'], main: '[Main] Then, place this card in your battle area. [Main] <Delay> (reminder) • Gain 2 memory.' });
+  assert.deepEqual(boost.manual, []);
+  const bc = g.inst(boost, a); a.hand.push(bc); await g.useOption(a, bc, 1);
+  const placed = a.field.find((x) => g.top(x) === bc); assert.ok(placed, 'stays in the battle area');
+  assert.ok(!g.legalActions(a).some((x) => x.type === 'delay'), 'not the turn it was placed');
+  g.turn++; const d = g.legalActions(a).find((x) => x.type === 'delay'); assert.ok(d); const mm = g.mem(a); await g.doAction(a, d);
+  assert.equal(g.mem(a), mm + 2); assert.ok(a.trash.includes(bc));
+  // Overflow
+  const ace = card({ name: 'Ace', level: 6, dp: 11000, main: 'Overflow <-4> (reminder)' }); assert.equal(ace.kw.overflow, 4);
+  const as = g.newStack([g.inst(ace, a)], a); a.field.push(as); const mo = g.mem(a); await g.deleteStack(as, { effect: true }); assert.equal(g.mem(a), mo - 4);
+  // Blast Digivolve when attacked
+  const blaster = card({ name: 'Blaster', level: 5, dp: 9000, colors: ['Blue'], evo: [{ color: 'Blue', level: 4, cost: 3 }], main: '[Hand] [Counter] <Blast Digivolve> (reminder)' });
+  assert.ok(blaster.blast);
+  const def4 = g.newStack([g.inst(card({ name: 'Def', level: 4, dp: 4000, colors: ['Blue'] }), b)], b); b.field.push(def4);
+  b.hand.push(g.inst(blaster, b)); const atk = g.newStack([g.inst(card({ name: 'Atk', level: 5, dp: 6000 }), a)], a); atk.enteredTurn = 0; a.field.push(atk);
+  await g.attack(a, atk, 'player'); assert.equal(g.top(def4).def.name, 'Blaster');
+});
+
 await test('official starter decks: 54 cards (4 eggs + 50), max 4 copies, card numbers only', () => {
   const keys = new Set();
   for (const d of STARTER_DECKS) {

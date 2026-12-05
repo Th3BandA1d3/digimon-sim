@@ -3,7 +3,9 @@
 import { $, $$, h, toast, sheet, download } from './dom.js';
 import { parseEffectText, parseText, KEYWORDS } from '../cards.js';
 import { APP_VERSION, devOn, devUnlocked, lockDev, setDev, checkDevCode, listFound, saveFound, localFixes, saveLocalFixes, upsertFix, normRule, fixFor, setPreviewFix, wildcardFix, exportBundle,
-  TEMPLATES, TIMINGS, CONDITIONS, REPO, ghToken, setGhToken, sendFixToClaude, manualIssueUrl, sentStatus } from '../devfixes.js';
+  TEMPLATES, TIMINGS, CONDITIONS, REPO, ghToken, setGhToken, sendFixToClaude, manualIssueUrl, sentStatus, deckIssue, sendIssue, recordFound } from '../devfixes.js';
+import { makeDef } from '../cards.js';
+import { cardDetails } from './board.js';
 import { explainEffect } from './explain.js';
 
 // Dev login (from Settings: tap the version number seven times). Same passcode and behaviour as Commander Realms:
@@ -122,7 +124,8 @@ const KW_INFO = [
   ['Evade', 'evade', 'When it would be deleted, suspend it instead.'],
   ['Barrier', 'barrier', 'When it would be deleted in battle, trash your top security card instead.'],
   ['Fortitude', 'fortitude', 'When deleted with digivolution cards under it, it comes back into play.'],
-  ['Alliance', 'alliance', 'When attacking, suspend another Digimon to add its DP and +1 security check.', true],
+  ['Alliance', 'alliance', 'When attacking, suspend another Digimon to add its DP and +1 security check.'],
+  ['Tokens', 'token', 'Play N [Name] Token: stats come from the card\'s reminder text; tokens leave the game instead of going to the trash.'],
   ['Raid', 'raid', 'When attacking, switch the target to the opponent\'s highest-DP unsuspended Digimon.', true],
   ['Blitz', 'blitz', 'May attack when the opponent has memory.', true],
   ['Digisorption -N', 'digisorption', 'Suspend one of your Digimon to reduce a digivolve cost.', true],
@@ -143,16 +146,50 @@ const SYNTAX = [
   ['Durations', '<code>for the turn</code> or <code>until the end of your opponent\'s turn</code>.'],
 ];
 
-export function devScreen(app, go) {
-  if (!devUnlocked()) { app.innerHTML = '<div class="screen"><p class="hint center">The Dev menu is locked.</p></div>'; devUnlock(() => devScreen(app, go), () => go('home')); return; }
-  const state = { tab: 'found', q: '', todo: true };
+// tools (from app.js): { decks(): [{ key, title, group }], cardsFor(key, onProgress) → { deck, cards: Map id→raw }, test(key), lookup(id) → raw|null }
+export function devScreen(app, go, tools = {}) {
+  if (!devUnlocked()) { app.innerHTML = '<div class="screen"><p class="hint center">The Dev menu is locked.</p></div>'; devUnlock(() => devScreen(app, go, tools), () => go('home')); return; }
+  const state = devScreen.state ||= { tab: 'found', q: '', todo: true };
+  // Check one deck card by card: every line of text the game leaves to you.
+  const checkDeck = async (key) => {
+    const w = sheet('<h3>Checking deck…</h3><p class="hint prog">Loading cards</p>', { dismissable: false });
+    try {
+      const { deck, cards } = await tools.cardsFor(key, (m) => { const el = $('.prog', w.el); if (el) el.textContent = m; });
+      const rows = [...deck.eggs.map((e) => ({ ...e, egg: true })), ...deck.main].map((e) => {
+        const raw = cards.get(e.id); if (!raw) return { id: e.id, name: e.name || e.id, qty: e.qty, texts: [], missing: true };
+        const d = makeDef(raw);
+        for (const t of d.manual) recordFound({ card: d.name, text: t.replace(/^\(inherited\) /, ''), full: [d.main, d.inheritedText && `Inherited: ${d.inheritedText}`].filter(Boolean).join('\n'), id: d.id, where: 'deck check' });
+        return { id: e.id, name: d.name, qty: e.qty, egg: !!e.egg, texts: d.manual, full: [d.main, d.inheritedText && `Inherited: ${d.inheritedText}`, d.securityText && `Security: ${d.securityText}`].filter(Boolean).join('\n') };
+      });
+      state.dres = { key, title: deck.title, rows }; w.close(); render();
+    } catch (err) { w.close(); toast(err.message || 'Could not load the cards', 5000); }
+  };
   const render = () => {
     const found = listFound(); const fixes = localFixes();
     let body = '';
     if (state.tab === 'found') {
       const list = found.filter((f) => (!state.todo || fixFor(f.text) == null) && (!state.q || (f.text + f.cards.join(' ')).toLowerCase().includes(state.q.toLowerCase())));
-      body = `<div class="devfilter"><input class="search" placeholder="Search" value="${h(state.q)}"><label class="check"><input type="checkbox" data-k="todo" ${state.todo ? 'checked' : ''}> Needs fix only</label></div>
+      body = `<p class="hint">Text the game couldn't automate, from your games and deck checks. Tap one to fix it.</p><div class="acts"><button class="btn ghost small" data-k="scan">Scan all my decks</button><button class="btn ghost small" data-k="clearfound">Clear fixed ones</button></div><div class="devfilter"><input class="search" placeholder="Search" value="${h(state.q)}"><label class="check"><input type="checkbox" data-k="todo" ${state.todo ? 'checked' : ''}> Needs fix only</label></div>
         <ul class="devlist">${list.map((f) => `<li data-i="${found.indexOf(f)}"><div class="dt">${h(f.text)}</div><small>${h(f.cards.slice(0, 3).join(', '))} · seen ${f.count}×</small>${fixFor(f.text) != null ? '<span class="tag ok">fixed here</span>' : parseEffectText(f.text).unhandled.length ? '<span class="tag todo">needs fix</span>' : '<span class="tag ok">automated now</span>'}</li>`).join('') || '<p class="hint">Nothing yet. Play games — text the game can\'t do is collected here.</p>'}</ul>`;
+    } else if (state.tab === 'decks') {
+      const opts = tools.decks ? tools.decks() : []; const groups = [...new Set(opts.map((o) => o.group))];
+      const r = state.dres; const bad = r ? r.rows.filter((x) => x.texts.length) : []; const rows = r ? (state.donly ? bad : r.rows) : [];
+      body = `<p class="hint">Check a whole deck card by card: <b>✓</b> means every line of its text is automated, <b>⚠</b> lists the text the game leaves to you. Fix a card here, test the deck against the AI, or send the deck to Claude.</p>
+        <div class="devfilter"><select data-dsel><option value="">Choose a deck…</option>${groups.map((g) => `<optgroup label="${h(g)}">${opts.filter((o) => o.group === g).map((o) => `<option value="${h(o.key)}" ${state.dsel === o.key ? 'selected' : ''}>${h(o.title)}</option>`).join('')}</optgroup>`).join('')}</select>
+          <button class="btn ghost small" data-k="dcheck" ${state.dsel ? '' : 'disabled'}>${r && r.key === state.dsel ? 'Check again' : 'Check it'}</button></div>
+        ${r ? `<p><b>${h(r.title)}</b>: <b>${r.rows.length - bad.length} of ${r.rows.length}</b> cards fully automated${bad.length ? ` · <b>${bad.length}</b> with ⚠ text` : ' — nothing left to fix'}.</p>
+          ${r.rows.some((x) => x.missing) ? `<p class="warnline">Not found on DigimonCard.io: ${h(r.rows.filter((x) => x.missing).map((x) => x.id).join(', '))}</p>` : ''}
+          <div class="acts"><button class="btn go small" data-k="dtest">▶ Test vs AI</button><button class="btn ghost small" data-k="dsend">${bad.length ? 'Send all to Claude' : 'Send deck to Claude'}</button><button class="btn ghost small" data-k="dcopy">Copy for Claude</button></div>
+          <label class="field">Note for Claude <small>(optional, sent with the deck)</small><textarea data-dnote rows="2" placeholder="e.g. tokens should be able to block">${h(state.dnote || '')}</textarea></label>
+          <label class="check"><input type="checkbox" data-k="donly" ${state.donly ? 'checked' : ''}> ⚠ only</label>
+          <ul class="devlist">${rows.map((x) => `<li data-drow="${h(x.id)}"><div class="dt"><b>${h(x.name)}</b> <small>${h(x.id)}${x.qty > 1 ? ` ×${x.qty}` : ''}${x.egg ? ' · egg' : ''}</small></div>
+            ${x.texts.length ? `<small class="warnline">${h(x.texts.join(' · '))}</small>` : ''}<span class="tag ${x.missing ? 'todo' : x.texts.length ? 'todo' : 'ok'}">${x.missing ? 'not found' : x.texts.length ? `⚠ ${x.texts.length}` : '✓'}</span>
+            <span class="acts">${x.texts.length ? '<button class="btn ghost small" data-da="fix">Fix</button>' : ''}${x.missing ? '' : '<button class="btn ghost small" data-da="card">How it reads</button>'}</span></li>`).join('')}</ul>` : '<p class="hint">Pick one of your decks or a starter deck, then tap <b>Check it</b>. Text it finds also goes to Found.</p>'}`;
+    } else if (state.tab === 'cards') {
+      const recent = [...new Set(found.flatMap((f) => (f.ids ? Object.values(f.ids) : [])).filter(Boolean))].slice(0, 16);
+      body = `<p class="hint">Look up any card by its number to see exactly how the game reads it — each ability, what it does, and any text it can't do yet — and fix lines from there.</p>
+        <form class="cardsearch devfilter"><input name="cq" placeholder="Card number, e.g. BT22-064" autocomplete="off" value="${h(state.cq || '')}" style="flex:1"><button class="btn go small">Open</button></form>
+        ${recent.length ? `<h4>Cards from Found</h4><div class="acts">${recent.map((id) => `<button type="button" class="btn ghost small" data-cardid="${h(id)}">${h(id)}</button>`).join('')}</div>` : ''}`;
     } else if (state.tab === 'fixes') {
       body = `<ul class="devlist">${fixes.map((f, i) => `<li><div class="dt">${h(f.match)}</div><small>→ ${h(f.replace || '(ignored)')}${f.card ? ` · ${h(f.card)}` : ''}</small>${f.sent ? `<span class="tag mine">${f.sent.n ? (state.issueState?.[f.sent.n] === 'closed' ? 'built in ✓' : `sent #${f.sent.n}`) : 'sent via GitHub'}</span>` : f.notes ? '<span class="tag todo">not sent</span>' : ''}
         <span class="acts"><button class="btn ghost small" data-edit="${i}">Edit</button><button class="btn ghost small" data-tog="${i}">${f.enabled === false ? 'Turn on' : 'Turn off'}</button>${f.notes && !f.sent?.n ? `<button class="btn ghost small" data-resend="${i}">Send to Claude</button>` : ''}</span></li>`).join('') || '<p class="hint">No fixes yet.</p>'}</ul>`;
@@ -169,12 +206,51 @@ export function devScreen(app, go) {
         <h4>Developer mode</h4><p class="hint">The Dev menu locks every time the app is reopened; enter the passcode again to come back.</p><div class="acts"><button class="btn ghost" data-k="relock">Lock now</button><button class="btn ghost danger" data-k="lock">Turn off Dev menu on this device</button></div><p class="hint">App ${APP_VERSION}</p>`;
     }
     app.innerHTML = `<div class="screen"><div class="bar"><button class="icon" data-k="back">←</button><h2>Dev</h2><span></span></div>
-      <div class="tabs">${[['found', 'Found'], ['fixes', `Fixes (${fixes.length})`], ['keywords', 'Keywords'], ['syntax', 'Syntax'], ['send', 'Send']].map(([k, l]) => `<button class="${state.tab === k ? 'on' : ''}" data-tab="${k}">${l}</button>`).join('')}</div>${body}</div>`;
+      <div class="tabs">${[['found', 'Found'], ['decks', 'Decks'], ['cards', 'Cards'], ['fixes', `Fixes (${fixes.length})`], ['keywords', 'Keywords'], ['syntax', 'Syntax'], ['send', 'Send']].map(([k, l]) => `<button class="${state.tab === k ? 'on' : ''}" data-tab="${k}">${l}</button>`).join('')}</div>${body}</div>`;
     const sb = $('.search', app); if (sb) sb.oninput = () => { state.q = sb.value; const p = sb.selectionStart; render(); const n = $('.search', app); n.focus(); n.setSelectionRange(p, p); };
   };
+  const openCard = async (id) => {
+    id = String(id || '').trim().toUpperCase(); if (!id) return;
+    const w = sheet('<p class="hint">Looking up the card…</p>', { dismissable: false });
+    let raw = null; try { raw = await tools.lookup(id); } catch { /* offline */ } w.close();
+    if (!raw) { toast(`${id} wasn't found (check the number, or your connection)`, 4000); return; }
+    const d = makeDef(raw);
+    const part = (label, text) => { if (!text) return ''; const c = check(/^\[|^</.test(text.trim()) ? text : `[Main] ${text}`); return `<h4>${label}</h4><p class="ctext">${h(text)}</p>${c.html}`; };
+    const s = sheet(`${cardDetails(d)}<h3>How the game reads it</h3>${part('Main text', d.main)}${part('Inherited', d.inheritedText)}${part('Security', d.securityText)}
+      ${Object.keys(d.kw).length ? `<p class="ok">Keywords: ${h(Object.keys(d.kw).join(', '))}</p>` : ''}${d.evo.some((x) => x.name) ? `<p class="hint">Special digivolve: ${h(d.evo.filter((x) => x.name).map((x) => `[${x.name}] → ${x.cost}`).join(', '))}</p>` : ''}
+      ${d.manual.length ? `<h4>Not automated (${d.manual.length})</h4><div class="acts col">${d.manual.map((t, i) => `<button class="btn ghost" data-fixline="${i}">Fix: ${h(t.slice(0, 90))}</button>`).join('')}</div>` : '<p class="ok">✓ Everything on this card is automated.</p>'}`, { tall: true });
+    s.el.onclick = (ev) => { const b = ev.target.closest('[data-fixline]'); if (!b) return; s.close(); fixEditor(d.manual[+b.dataset.fixline].replace(/^\(inherited\) /, ''), { card: d.name, id: d.id, full: [d.main, d.inheritedText].filter(Boolean).join('\n') }, render); };
+  };
+  app.onchange = (e) => { const sel = e.target.closest('[data-dsel]'); if (sel) { state.dsel = sel.value || null; return render(); } const n = e.target.closest('[data-dnote]'); if (n) state.dnote = n.value; };
+  app.onsubmit = (e) => { if (!e.target.closest('.cardsearch')) return; e.preventDefault(); state.cq = new FormData(e.target).get('cq'); openCard(state.cq); };
   app.onclick = async (e) => {
     const k = e.target.closest('[data-k]')?.dataset.k;
     if (k === 'back') return go('home');
+    if (k === 'scan') {
+      const list = tools.decks ? tools.decks().filter((d) => d.group === 'My decks') : [];
+      if (!list.length) return toast('No saved decks yet — import one under My decks');
+      for (const d of list) { await checkDeck(d.key); }
+      state.dres = null; toast(`Scanned ${list.length} deck${list.length > 1 ? 's' : ''}`); return render();
+    }
+    if (k === 'clearfound') { saveFound(listFound().filter((f) => fixFor(f.text) == null && parseEffectText(f.text).unhandled.length)); toast('Cleared'); return render(); }
+    if (k === 'dcheck' && state.dsel) return checkDeck(state.dsel);
+    if (k === 'donly') { state.donly = e.target.checked; return render(); }
+    if (k === 'dtest' && state.dres) return tools.test?.(state.dres.key);
+    if ((k === 'dsend' || k === 'dcopy') && state.dres) {
+      const issue = deckIssue(state.dres.title, state.dres.rows, (state.dnote || '').trim());
+      if (k === 'dcopy') { try { await navigator.clipboard.writeText(`${issue.title}\n\n${issue.body}`); toast('Copied — paste it into a chat with Claude'); } catch { download('deck-check.md', `${issue.title}\n\n${issue.body}`); } return; }
+      const r = await sendIssue(issue);
+      if (r.manual) { window.open(r.url, '_blank'); toast(r.cut ? 'GitHub opened (list shortened) — tap Submit' : 'GitHub opened — tap Submit new issue', 5000); }
+      else if (r.ok) toast(`Sent as issue #${r.number}`, 4000); else toast(r.error, 5000);
+      return;
+    }
+    const da = e.target.closest('[data-da]');
+    if (da && state.dres) {
+      const row = state.dres.rows.find((x) => x.id === da.closest('[data-drow]').dataset.drow);
+      if (da.dataset.da === 'card') return openCard(row.id);
+      if (da.dataset.da === 'fix') { const t = row.texts[0].replace(/^\(inherited\) /, ''); return fixEditor(t, { card: row.name, id: row.id, full: row.full }, () => checkDeck(state.dres.key)); }
+    }
+    const cid = e.target.closest('[data-cardid]'); if (cid) return openCard(cid.dataset.cardid);
     if (k === 'todo') { state.todo = e.target.checked; return render(); }
     const tab = e.target.closest('[data-tab]'); if (tab) { state.tab = tab.dataset.tab; return render(); }
     if (k === 'tok') { setGhToken($('[name=tok]', app).value); toast('Saved'); return render(); }

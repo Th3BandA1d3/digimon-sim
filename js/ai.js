@@ -83,6 +83,7 @@ export class AIController {
     if (!list.length) return null;
     const val = (s) => g.dp(s) + (g.top(s).def.level || 0) * 800 + (s.cards.length - 1) * 300 + (g.top(s).def.isTamer ? 2500 : 0);
     const sorted = [...list].sort((a, b) => val(b) - val(a));
+    if (opts.kind === 'sacrifice') return sorted[sorted.length - 1]; // pay with the least valuable (tokens first)
     if (opts.side === 'mine' || ['buff', 'unsuspend'].includes(opts.kind)) return sorted[0];
     return this.level === 'easy' ? list[Math.floor(this.rnd(g) * list.length)] : sorted[0];
   }

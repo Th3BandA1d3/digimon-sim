@@ -19,7 +19,7 @@ export function cardFace(def, { small = false, dp = null, showImg = true } = {})
 }
 export function cardDetails(def, extra = '') {
   const kws = kwText(def.kw); const ikws = kwText(def.inhKw);
-  const ev = def.evo.map((e) => `Lv.${e.level} ${h(e.color)} → cost ${e.cost}`).join(' · ');
+  const ev = def.evo.map((e) => (e.name ? `[${h(e.name)}]${e.level ? ` Lv.${e.level}` : ""}${e.trait ? ` w/[${h(e.trait)}]` : ""} → cost ${e.cost}` : `Lv.${e.level} ${h(e.color)} → cost ${e.cost}`)).join(' · ');
   return `<div class="detail"><div class="dimg">${cardFace(def)}</div>
     <h3>${h(def.name)} <small>${h(def.id || '')}</small></h3>
     <p class="hint">${h(def.type)}${def.level != null ? ` · Lv.${def.level}` : ''}${def.playCost != null ? ` · ${def.type === 'Option' ? 'use' : 'play'} cost ${def.playCost}` : ''}${def.dp != null ? ` · ${def.dp} DP` : ''} · ${def.colors.map(h).join('/')}${def.traits.length ? ` · ${h(def.traits.join(', '))}` : ''}</p>

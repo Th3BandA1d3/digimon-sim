@@ -6,6 +6,7 @@ import { getCards } from './carddb.js';
 import { makeDef } from './cards.js';
 import { DEMO_CARDS, DEMO_DECKS } from './data/demo.js';
 import { STARTER_DECKS } from './data/starters.js';
+import { analyseDeck, sampleHand } from './analysis.js';
 import { Game } from './engine.js';
 import { AIController, GoldfishController } from './ai.js';
 import { GameView, HumanController, cardFace, cardDetails } from './ui/board.js';
@@ -230,7 +231,7 @@ screens.deck = async (key) => {
   const lv = (n) => deck.main.filter((e) => cards.get(e.id)?.type === 'Digimon' && (cards.get(e.id).level || 0) === n);
   const manual = new Set(); for (const e of [...deck.main, ...deck.eggs]) { const c = cards.get(e.id); if (c && makeDef(c).manual.length) manual.add(c.name); }
   app.innerHTML = `<div class="screen"><div class="bar"><button class="icon" data-k="back">←</button><h2>${h(deck.title)}</h2><span></span></div>
-    <div class="acts"><button class="btn go" data-k="play">▶ Play with this deck</button><button class="btn ghost" data-k="export">Export</button>${deck.starter ? '<button class="btn ghost" data-k="copy">Save a copy</button>' : ''}${isDemo ? '' : '<button class="btn ghost" data-k="rename">Rename</button><button class="btn ghost danger" data-k="del">Delete</button>'}</div>
+    <div class="acts"><button class="btn go" data-k="play">▶ Play with this deck</button><button class="btn go" data-k="lab">Deck Lab</button>${isDemo ? '' : '<button class="btn ghost" data-k="edit">✎ Edit cards</button>'}<button class="btn ghost" data-k="export">Export</button>${deck.starter ? '<button class="btn ghost" data-k="copy">Save a copy</button>' : ''}${isDemo ? '' : '<button class="btn ghost" data-k="rename">Rename</button><button class="btn ghost danger" data-k="del">Delete</button>'}</div>
     ${deck.blurb ? `<p class="hint">${h(deck.blurb)}</p>` : ''}
     ${warns.length ? `<ul class="warns">${warns.map((w) => `<li>${h(w)}</li>`).join('')}</ul>` : ''}
     ${manual.size ? `<p class="hint">${manual.size} card${manual.size > 1 ? 's have' : ' has'} text the game can't do by itself yet (shown as a manual step in play): ${h([...manual].slice(0, 8).join(', '))}${manual.size > 8 ? '…' : ''}</p>` : '<p class="hint ok">Every card in this deck is automated.</p>'}
@@ -239,6 +240,8 @@ screens.deck = async (key) => {
     const k = e.target.closest('[data-k]')?.dataset.k;
     if (k === 'back') return go('decks');
     if (k === 'play') return go('play', { mine: key });
+    if (k === 'lab') return go('decklab', key);
+    if (k === 'edit') return go('deckedit', key);
     if (k === 'export') { const t = deckToText(deck); try { await navigator.clipboard.writeText(t); toast('Deck list copied'); } catch { download(`${deck.title}.txt`, t); } return; }
     if (k === 'copy') { const copy = saveDeck({ title: deck.title.replace(/^ST-\d+: /, '') + ' (my copy)', main: deck.main, eggs: deck.eggs, notes: [] }); toast('Saved to My decks — edit it from there'); return go('deck', copy.id); }
     if (k === 'rename') { const n = prompt('Deck name', deck.title); if (n) { deck.title = n; saveDeck(deck); go('deck', key); } return; }
@@ -299,7 +302,70 @@ screens.settings = () => {
     }
   };
 };
-screens.dev = () => (devOn() ? devScreen(app, go) : go('home'));
+// What the Dev menu needs from the app: deck choices, card lookups and a quick test game.
+async function deckCards(key, onProgress) {
+  let deck = deckByKey(key); if (!deck) throw new Error('That deck is missing.');
+  const ids = [...deck.main, ...deck.eggs].map((e) => e.id);
+  const cards = DEMO_DECKS.some((d) => d.key === key) ? new Map(ids.map((id) => [id, DEMO_CARDS[id]])) : await getCards(ids, onProgress);
+  if (deck.starter) deck = sortEggs(deck, cards);
+  return { deck, cards };
+}
+const devTools = {
+  decks: allDeckChoices,
+  cardsFor: deckCards,
+  test: (key) => startGame({ mine: key, theirs: DEMO_DECKS[Math.floor(Math.random() * DEMO_DECKS.length)].key, level: 'normal', first: 'me' }),
+  lookup: async (id) => DEMO_CARDS[id] || (await getCards([id])).get(id) || null,
+};
+screens.dev = () => (devOn() ? devScreen(app, go, devTools) : go('home'));
+
+// ---------- deck tools: edit the list, Deck Lab ----------
+screens.deckedit = (key) => {
+  const deck = getDeck(key); if (!deck) return go('decks');
+  app.innerHTML = `<div class="screen"><div class="bar"><button class="icon" data-k="back">←</button><h2>Edit ${h(deck.title)}</h2><span></span></div>
+    <p class="hint">One card per line: <code>4 Keramon BT2-053</code>. Change numbers, delete lines or paste new ones; Digi-Eggs are sorted out for you.</p>
+    <label class="field">Deck list<textarea name="list" rows="18">${h(deckToText(deck))}</textarea></label>
+    <div class="acts"><button class="btn go" data-k="save">Save</button><button class="btn ghost" data-k="back">Cancel</button></div><div class="res"></div></div>`;
+  app.onclick = async (e) => {
+    const k = e.target.closest('[data-k]')?.dataset.k;
+    if (k === 'back') return go('deck', key);
+    if (k !== 'save') return;
+    const parsed = parseDeckText($('[name=list]', app).value);
+    const res = $('.res', app); res.innerHTML = '<p class="hint">Looking up cards…</p>';
+    try {
+      const { findByName } = await import('./carddb.js');
+      for (const n of parsed.named) { const c = await findByName(n.name); if (c) parsed.cards.push({ id: c.id, qty: n.qty, name: c.name }); else parsed.errors.push(n.name); }
+      const cards = await getCards(parsed.cards.map((c) => c.id).filter((id) => !DEMO_CARDS[id]), (m) => { res.innerHTML = `<p class="hint">${h(m)}</p>`; });
+      for (const c of parsed.cards) if (DEMO_CARDS[c.id]) cards.set(c.id, DEMO_CARDS[c.id]);
+      const split = splitDeck(parsed.cards, cards);
+      saveDeck({ ...deck, main: split.main, eggs: split.eggs, notes: [...split.missing.map((m) => `Not found: ${m.id}`), ...parsed.errors.map((x) => `Not found or not understood: ${x}`)] });
+      toast('Deck saved'); go('deck', key);
+    } catch (err) { res.innerHTML = `<p class="warnline">${h(err.message || 'Lookup failed')} — check your connection and try again.</p>`; }
+  };
+};
+screens.decklab = async (key) => {
+  app.innerHTML = '<div class="screen"><p class="hint prog">Loading cards…</p></div>';
+  let r; try { r = await deckCards(key, (m) => { const el = $('.prog', app); if (el) el.textContent = m; }); } catch (err) { toast(err.message, 4000); return go('deck', key); }
+  const { deck, cards } = r; const a = analyseDeck(deck, cards);
+  const pct = (x) => `${Math.round(x * 100)}%`;
+  const bars = (obj, keys, label) => { const max = Math.max(1, ...keys.map((k) => obj[k] || 0)); return `<div class="labbars">${keys.map((k) => `<div class="lb"><i style="height:${((obj[k] || 0) / max) * 100}%"></i><b>${obj[k] || 0}</b><small>${label(k)}</small></div>`).join('')}</div>`; };
+  const hand = () => { const s = sampleHand(deck, cards, (Date.now() ^ (Math.random() * 1e9)) >>> 0); const face = (id) => `<div class="card">${cardFace(makeDef(cards.get(id)), { small: true })}</div>`; return `<h4>Opening hand</h4><div class="cardrow wrap">${s.hand.map(face).join('')}</div><h4>Your next draws</h4><div class="cardrow">${s.next.map(face).join('')}</div><p class="hint">Security (face down in a game): ${h(s.security.map((id) => cards.get(id)?.name || id).join(', '))}</p>`; };
+  app.innerHTML = `<div class="screen"><div class="bar"><button class="icon" data-k="back">←</button><h2>Deck Lab</h2><span></span></div>
+    <p><b>${h(deck.title)}</b> · ${a.size} cards + ${a.eggCount} Digi-Egg${a.eggCount === 1 ? '' : 's'}</p>
+    <div class="labstats"><div><b>${a.types.Digimon}</b><small>Digimon</small></div><div><b>${a.types.Tamer}</b><small>Tamers</small></div><div><b>${a.types.Option}</b><small>Options</small></div></div>
+    <h4>Digimon by level</h4>${bars(a.levels, [3, 4, 5, 6, 7], (k) => `Lv.${k}`)}
+    <h4>Play costs</h4>${bars(a.costs, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13], (k) => (k === 13 ? '13+' : k))}
+    <h4>Colours</h4><p>${Object.entries(a.colors).sort((x, y) => y[1] - x[1]).map(([c, n]) => `<span class="tag">${h(c)} ${n}</span>`).join(' ')}</p>
+    <h4>Roles <small>(read from card text)</small></h4><ul class="labroles"><li>Memory gain <b>${a.roles.memory}</b></li><li>Card draw <b>${a.roles.draw}</b></li><li>Removal <b>${a.roles.removal}</b></li><li>Blockers <b>${a.roles.blockers}</b></li><li>Security effects <b>${a.roles.security}</b></li></ul>
+    <h4>Odds</h4><ul class="labroles"><li>A level 3 in your opening 5 <b>${pct(a.odds.lv3)}</b></li><li>…by your 2nd draw <b>${pct(a.odds.lv3By2)}</b></li><li>A Tamer in your opening 5 <b>${pct(a.odds.tamer)}</b></li><li>A memory card in your opening 5 <b>${pct(a.odds.memory)}</b></li></ul>
+    ${a.gaps.length ? `<h4>Digivolution gaps</h4><ul class="warns">${a.gaps.map((x) => `<li>${h(x)}</li>`).join('')}</ul>` : '<p class="ok">✓ Every Digimon has something in the deck to digivolve from.</p>'}
+    <div class="samplehand">${hand()}</div><div class="acts"><button class="btn ghost" data-k="again">Draw another hand</button><button class="btn go" data-k="play">▶ Play this deck</button></div></div>`;
+  app.onclick = (e) => {
+    const k = e.target.closest('[data-k]')?.dataset.k;
+    if (k === 'back') return go('deck', key);
+    if (k === 'again') { $('.samplehand', app).innerHTML = hand(); return; }
+    if (k === 'play') return go('play', { mine: key });
+  };
+};
 
 // ---------- theme: dark / light / custom (changes apply and save straight away, as in Commander Realms) ----------
 function themePickerHtml(s) {
