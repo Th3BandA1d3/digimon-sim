@@ -33,6 +33,8 @@
 
 - Drag and drop (v1.10): `js/ui/drag.js`, attached in `BoardView.mount()` (not when watching). It only reads `view.acts` and calls `view.resolveAction`, so it can't do anything a tap can't. A drag starts on a mostly-vertical move (sideways still scrolls); targets come from each act (`digivolve` → its stack, `attack` → its target, everything else from the hand → the battle area). More than one act for the same drop → a short choice sheet.
 
+- Rebuild (v1.11): rules fixes (revealed cards go to the deck bottom, kw recursion guard, turn-player-first triggers with `orderTriggers` → `ctrl.chooseOrder`, `deleteMany`, Twice Per Turn counts, opponent's-turn start/end timings, Blitz/Collision/Progress/Vortex/Iceclad/Save/Decoy/Scapegoat, generic [Counter], `isDeckLegal`); parser coverage 822 → 1120 real cards (`parseEvoSpec`/`evoFits`, colour DNA via `dnaSide`, `parseCond2`/`fieldCount`, `cardPhrase`, `evoReduce`, `mayAttack`, `revealPlay`…); UI: `ui/prompts.js` (order/blocker sheets), `ui/fx.js` (security reveal, timing chips via `io.ability`), `ui/coach.js` (How to play + guided match), `ui/uilogic.js` (costly-play warning, memory preview, log text). `node tests/run.mjs` also runs rules2/parser2/ui2.
+
 ## Tests
 - `node tests/run.mjs` — parser, deck formats, API mapping, rules (memory, digivolve, security, blocking, Piercing,
   Jamming, security Tamers/Options, statics), fixes, and 30 full AI games.

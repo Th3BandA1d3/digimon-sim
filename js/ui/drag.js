@@ -29,14 +29,24 @@ export function attachDrag(view) {
   });
   const mark = () => {
     for (const el of root.querySelectorAll('.droptarget')) el.classList.remove('droptarget');
+    for (const el of root.querySelectorAll('.dvchip')) el.remove();
     if (!p) return;
     const ts = new Set(p.acts.map(targetOf));
-    for (const sb of root.querySelectorAll('[data-st]')) { const st = view.findStack(sb.dataset.st); if (st && ts.has(st)) sb.classList.add('droptarget'); }
+    for (const sb of root.querySelectorAll('[data-st]')) {
+      const st = view.findStack(sb.dataset.st); if (!st || !ts.has(st)) continue;
+      sb.classList.add('droptarget');
+      // Digivolve targets show what it costs: "Dv 2".
+      const dv = p.acts.find((a) => a.type === 'digivolve' && a.st === st);
+      if (dv) { const chip = document.createElement('i'); chip.className = `dvchip ${dv.cost > view.g.mem(view.me) ? 'bad' : ''}`; chip.textContent = `Dv ${dv.cost}`; sb.appendChild(chip); }
+    }
     if (ts.has('player')) root.querySelector('.side.them')?.classList.add('droptarget');
     if (ts.has('field')) root.querySelector('.side.me .field')?.classList.add('droptarget');
   };
+  const cheapest = (list) => (list.length ? Math.min(...list.map((a) => a.cost ?? 0)) : null);
   const hover = (where) => {
     for (const el of root.querySelectorAll('.dropover')) el.classList.remove('dropover');
+    // Memory preview follows the drop target (or the cheapest option while nothing is under the finger).
+    if (p?.kind === 'hand') view.previewMem?.(where && matching(where).length ? cheapest(matching(where)) : cheapest(p.acts));
     if (!where || !matching(where).length) return;
     const el = where === 'player' ? root.querySelector('.side.them') : where === 'field' ? root.querySelector('.side.me .field') : root.querySelector(`[data-st="${where.uid}"]`);
     el?.classList.add('dropover');
@@ -44,7 +54,7 @@ export function attachDrag(view) {
   const end = () => {
     if (p?.ghost) p.ghost.remove();
     if (p?.el) p.el.classList.remove('dragging');
-    p = null; mark(); hover(null); document.body.classList.remove('isdragging');
+    p = null; mark(); hover(null); view.previewMem?.(null); document.body.classList.remove('isdragging');
   };
 
   root.addEventListener('pointerdown', (e) => {

@@ -370,4 +370,12 @@ await test('inherited wordings: battle wins, End of Attack, name/text/suspended 
 });
 
 console.log(`\n${pass} passed, ${fail} failed`);
-process.exit(fail ? 1 : 0);
+// The other test files (rules, parser, UI logic) run as their own scripts.
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+let more = 0;
+for (const f of ['rules2.mjs', 'parser2.mjs', 'ui2.mjs']) {
+  const r = spawnSync(process.execPath, [fileURLToPath(new URL(f, import.meta.url))], { encoding: 'utf8' });
+  console.log(`${f}: ${(r.stdout.trim().split('\n').pop() || '')}`); if (r.status) { more++; console.log(r.stdout, r.stderr); }
+}
+process.exit(fail || more ? 1 : 0);

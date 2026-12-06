@@ -13,9 +13,11 @@ import { GameView, HumanController, cardFace, cardDetails } from './ui/board.js'
 import { devOn, devUnlocked, lockDev, APP_VERSION, recordFound } from './devfixes.js';
 import { applyTheme, themeMode, CUSTOM_DEFAULT, CUSTOM_PRESETS, validHex } from './theme.js';
 import { devScreen, devUnlock } from './ui/devui.js';
+import { howToPlay } from './ui/coach.js';
+import { sortEntries, filterEntries, deckExportText, deckExportTTS, paceOf } from './ui/uilogic.js';
 
 const app = $('#app');
-function applyPrefs(s = getSettings()) { applyTheme(s); const r = document.documentElement; r.dataset.mat = s.playmat || 'duel'; r.dataset.motion = s.motion === false ? 'off' : 'on'; }
+function applyPrefs(s = getSettings()) { applyTheme(s); const r = document.documentElement; r.dataset.mat = s.playmat || 'duel'; const pace = paceOf(s); r.dataset.pace = pace; r.dataset.motion = pace === 'off' ? 'off' : 'on'; }
 applyPrefs();
 const screens = {};
 export function go(name, arg) { window.scrollTo(0, 0); app.onclick = null; (screens[name] || screens.home)(arg); }
@@ -58,25 +60,44 @@ async function loadDefs(deck, onProgress) {
   // Dev: collect every piece of text the game can't do yet, so it shows up in Dev → Found right away.
   if (devOn()) for (const d of defs.values()) for (const t of d.manual) recordFound({ card: d.name, text: t.replace(/^\(inherited\) /, ''), full: [d.main, d.inheritedText && `Inherited: ${d.inheritedText}`].filter(Boolean).join('\n'), id: d.id, where: 'deck' });
   const expand = (list) => list.flatMap((e) => (defs.get(e.id) ? Array.from({ length: e.qty }, () => defs.get(e.id)) : []));
-  return { main: expand(deck.main), eggs: expand(deck.eggs), missing };
+  return { main: expand(deck.main), eggs: expand(deck.eggs), missing, sorted: deck, cards };
+}
+// A game only starts with legal decks: show why not, with a way to fix it.
+function illegalSheet(deck, errs) {
+  const mine = !!getDeck(deck.id);
+  const s = sheet(`<h3>${h(deck.title)} can't be played yet</h3><p class="hint">A deck needs exactly 50 cards, at most 5 Digi-Eggs and at most 4 copies of a card (unless the card says otherwise).</p>
+    <ul class="warns">${errs.map((x) => `<li>${h(x)}</li>`).join('')}</ul>
+    <div class="acts">${mine ? '<button class="btn go" data-x="edit">✎ Edit cards</button>' : ''}<button class="btn ${mine ? 'ghost' : 'go'}" data-x="lab">Deck Lab</button><button class="btn ghost" data-x="close">Close</button></div>`);
+  s.el.onclick = (e) => { const x = e.target.closest('[data-x]')?.dataset.x; if (!x) return; s.close(); if (x === 'edit') go('deckedit', deck.id); if (x === 'lab') go('decklab', deck.id); };
 }
 
 // ---------- home ----------
 screens.home = () => {
   const recs = listRecords(); const w = recs.filter((r) => r.won).length;
+  const fresh = !getSettings().coachDone;
   app.innerHTML = `<div class="screen home"><div class="logo"><img src="icon.svg" alt=""><h1>Digimon Sim</h1><p class="hint">Practise your Digimon Card Game decks against an AI.</p></div>
+    ${fresh ? '<div class="newhere"><b>New to the Digimon Card Game?</b><p class="hint">Play a guided first match: tips pop up as you go. About 10 minutes, skip any time.</p><div class="acts"><button class="btn go" data-go="guided">▶ Guided first match</button><button class="btn ghost" data-go="howto">How to play</button><button class="btn ghost" data-go="notnow">Not now</button></div></div>' : ''}
     <div class="acts col big">
       <button class="btn big go" data-go="play">▶ Play</button>
       <button class="btn big ghost" data-go="watch">👀 Watch two AIs</button>
       <button class="btn big ghost" data-go="decks">🗂 My decks</button>
       <button class="btn big ghost" data-go="learn">📘 Learn to play</button>
+      <button class="btn big ghost" data-go="howto">❓ How to play</button>
       <button class="btn big ghost" data-go="settings">⚙ Settings</button>
       ${devUnlocked() ? '<button class="btn big ghost devbtn" data-go="dev">🛠 Dev <small>until you close the app</small></button>' : ''}
     </div>
     ${recs.length ? `<p class="hint center">Record: ${w} won · ${recs.length - w} lost</p>` : ''}
     <p class="hint center small">Unofficial fan-made practice tool, free and non-commercial. Not affiliated with or endorsed by Bandai. Digimon and the Digimon Card Game are trademarks of their owners. Card data and images: DigimonCard.io.</p></div>`;
-  app.onclick = (e) => { const b = e.target.closest('[data-go]'); if (b) go(b.dataset.go); };
+  app.onclick = (e) => {
+    const b = e.target.closest('[data-go]'); if (!b) return;
+    if (b.dataset.go === 'howto') return helpSheet();
+    if (b.dataset.go === 'guided') return guidedMatch();
+    if (b.dataset.go === 'notnow') { saveSettings({ ...getSettings(), coachDone: true }); return go('home'); }
+    go(b.dataset.go);
+  };
 };
+// The guided first match: demo decks, a fixed shuffle, an Easy AI, you go first, and coach marks on.
+function guidedMatch() { startGame({ mine: 'demo-red', theirs: 'demo-blue', level: 'easy', first: 'me', seed: 20261205, coach: true }); }
 
 // ---------- play setup ----------
 screens.play = (pre = {}) => {
@@ -107,8 +128,9 @@ async function prepare(keys) {
     for (const k of keys) {
       const deck = deckByKey(k); if (!deck) throw new Error('That deck is missing.');
       const d = await loadDefs(deck, (m) => { $('.prog', s.el).textContent = m; });
-      if (d.missing.length) toast(`${d.missing.length} card(s) couldn't be found and were left out.`, 4000);
       if (!d.main.length) throw new Error(`${deck.title} has no cards the game could load.`);
+      const errs = [...d.missing.map((id) => `${id}: couldn't be found on DigimonCard.io.`), ...checkDeck(d.sorted, d.cards)];
+      if (errs.length) { s.close(); illegalSheet(deck, errs); return null; }
       out.push({ deck, ...d });
     }
     s.close(); return out;
@@ -121,12 +143,13 @@ async function startGame(cfg) {
   let view;
   const human = { name: set.name || 'You', main: m.main, eggs: m.eggs };
   const ai = { name: cfg.fish ? 'Goldfish' : `AI (${cfg.level})`, ctrl: cfg.fish ? new GoldfishController() : new AIController(cfg.level), main: t.main, eggs: t.eggs, isAI: true };
-  const game = new Game({ seed: (Date.now() ^ (Math.random() * 1e9)) >>> 0, first: firstIdx, players: [human, ai], io: {} });
-  view = new GameView(game, { root: app, onExit: () => go('home'), onAgain: () => startGame(cfg), onHelp: () => helpSheet() });
+  const game = new Game({ seed: cfg.seed ?? ((Date.now() ^ (Math.random() * 1e9)) >>> 0), first: firstIdx, players: [human, ai], io: {} });
+  view = new GameView(game, { root: app, coach: !!cfg.coach, onExit: () => go('home'), onAgain: () => startGame({ ...cfg, seed: undefined, coach: false }), onHelp: () => helpSheet() });
   human.ctrl = new HumanController(view); game.players[0].ctrl = human.ctrl;
   game.io = view.io();
   view.mount();
   try { await game.run(); } catch (err) { console.error(err); toast('Something went wrong: ' + err.message, 6000); }
+  view.coach?.finish();
   if (view.closed) return;
   if (game.winner) addRecord({ won: game.winner === game.players[0], mine: m.deck.title, theirs: t.deck.title, turns: game.turn });
   view.render(); view.end();
@@ -190,20 +213,52 @@ screens.import = () => {
     const parsed = parseDeckText($('[name=list]', app).value);
     if (!parsed.cards.length && !parsed.named.length) { toast('No cards found in that list'); return; }
     const res = $('.res', app); res.innerHTML = '<p class="hint">Looking up cards…</p>';
-    try {
-      const { findByName } = await import('./carddb.js');
-      for (const n of parsed.named) { const c = await findByName(n.name); if (c) parsed.cards.push({ id: c.id, qty: n.qty, name: c.name }); else parsed.errors.push(n.name); }
-      const cards = await getCards(parsed.cards.map((c) => c.id), (m) => { res.innerHTML = `<p class="hint">${h(m)}</p>`; });
-      const split = splitDeck(parsed.cards, cards);
-      const title = $('[name=title]', app).value.trim() || guessTitle(split, cards);
-      const notes = [...split.missing.map((m) => `Not found: ${m.id}`), ...parsed.errors.map((x) => `Not found or not understood: ${x}`)];
-      const deck = saveDeck({ title, main: split.main, eggs: split.eggs, notes });
-      const warns = [...checkDeck(deck), ...notes];
-      if (warns.length) toast(`Saved with ${warns.length} note(s) — see the deck page.`, 4000);
+    const st = { entries: [], cards: new Map(), problems: [] };
+    try { await lookupInto(st, parsed, (m) => { res.innerHTML = `<p class="hint">${h(m)}</p>`; }); }
+    catch (err) { res.innerHTML = `<p class="warnline">${h(err.message || 'Lookup failed')} — check your connection and try again.</p>`; return; }
+    const save = () => {
+      const split = splitDeck(st.entries, st.cards);
+      const title = $('[name=title]', app).value.trim() || guessTitle(split, st.cards);
+      const deck = saveDeck({ title, main: split.main, eggs: split.eggs, notes: [] });
+      const warns = checkDeck(deck, st.cards); if (warns.length) toast(`Saved with ${warns.length} note(s) — see the deck page.`, 4000);
       go('deck', deck.id);
-    } catch (err) { res.innerHTML = `<p class="warnline">${h(err.message || 'Lookup failed')} — check your connection and try again.</p>`; }
+    };
+    if (!st.problems.length) return save();
+    // Some lines weren't found: fix them here instead of losing the whole import.
+    const review = () => {
+      const ok = st.entries.reduce((n, x) => n + x.qty, 0);
+      res.innerHTML = `<div class="importfix"><h4>${st.problems.length} line${st.problems.length > 1 ? 's' : ''} need a look</h4><p class="hint">${ok} cards were found. Fix a card number or name below and look them up again, or save without them.</p>
+        <ul>${st.problems.map((p, i) => `<li><input data-p="${i}" value="${h(p.text)}" aria-label="Deck line ${i + 1}"><small>${h(p.why)}</small><button class="btn ghost small" data-rm="${i}" aria-label="Remove line">✕</button></li>`).join('')}</ul>
+        <div class="acts"><button class="btn go" data-fx="retry">Look up again</button><button class="btn ghost" data-fx="save">Save without them</button></div></div>`;
+    };
+    review();
+    res.onclick = async (ev) => {
+      ev.stopPropagation();
+      const rm = ev.target.closest('[data-rm]'); if (rm) { st.problems.splice(+rm.dataset.rm, 1); return st.problems.length ? review() : save(); }
+      const fx = ev.target.closest('[data-fx]')?.dataset.fx;
+      if (fx === 'save') return save();
+      if (fx !== 'retry') return;
+      const lines = [...res.querySelectorAll('[data-p]')].map((x) => x.value.trim()).filter(Boolean);
+      st.problems = [];
+      try { await lookupInto(st, parseDeckText(lines.join('\n')), () => {}); } catch (err) { toast(err.message || 'Lookup failed', 4000); }
+      if (st.problems.length) review(); else save();
+    };
   };
 };
+// Look up a parsed list and add what was found to st.entries / st.cards; what wasn't goes to st.problems as an editable line.
+async function lookupInto(st, parsed, onProgress) {
+  const { findByName } = await import('./carddb.js');
+  for (const n of parsed.named) { const c = await findByName(n.name); if (c) { parsed.cards.push({ id: c.id, qty: n.qty, name: c.name }); st.cards.set(c.id, c); } else st.problems.push({ text: `${n.qty} ${n.name}`, why: 'No card with this exact name' }); }
+  for (const x of parsed.errors) st.problems.push({ text: String(x), why: 'Not understood' });
+  const need = parsed.cards.map((c) => c.id).filter((id) => !st.cards.has(id));
+  const local = need.filter((id) => DEMO_CARDS[id]); for (const id of local) st.cards.set(id, DEMO_CARDS[id]);
+  const got = await getCards(need.filter((id) => !DEMO_CARDS[id]), onProgress);
+  for (const [id, c] of got) st.cards.set(id, c);
+  for (const e of parsed.cards) {
+    if (!st.cards.has(e.id)) { st.problems.push({ text: `${e.qty} ${e.name ? e.name + ' ' : ''}${e.id}`, why: 'Card number not found' }); continue; }
+    const have = st.entries.find((x) => x.id === e.id); if (have) have.qty += e.qty; else st.entries.push({ ...e });
+  }
+}
 function guessTitle(split, cards) {
   const top = [...split.main].map((e) => cards.get(e.id)).filter((c) => c?.type === 'Digimon').sort((a, b) => (b.level || 0) - (a.level || 0))[0];
   return top ? `${top.name} deck` : 'My deck';
@@ -226,30 +281,70 @@ screens.deck = async (key) => {
   }
   if (deck.starter) deck = sortEggs(deck, cards);
   if (err) toast(err, 5000);
-  const warns = [...checkDeck(deck), ...(deck.notes || [])];
-  const group = (label, list) => (list.length ? `<h4>${label} (${list.reduce((s, e) => s + e.qty, 0)})</h4><div class="cardrow wrap">${list.map((e) => { const c = cards.get(e.id); return c ? `<button class="card dk" data-id="${h(e.id)}">${cardFace(makeDef(c), { small: true })}<i class="qty">×${e.qty}</i></button>` : `<div class="card missing">${h(e.name || e.id)} ×${e.qty}</div>`; }).join('')}</div>` : '');
-  const byType = (t) => deck.main.filter((e) => cards.get(e.id)?.type === t);
-  const lv = (n) => deck.main.filter((e) => cards.get(e.id)?.type === 'Digimon' && (cards.get(e.id).level || 0) === n);
+  const warns = [...checkDeck(deck, cards), ...(deck.notes || [])];
   const manual = new Set(); for (const e of [...deck.main, ...deck.eggs]) { const c = cards.get(e.id); if (c && makeDef(c).manual.length) manual.add(c.name); }
+  // View state: grid/list and sort are saved settings; the search box is kept per deck while the app is open.
+  const vs = { view: getSettings().deckView || 'grid', sort: getSettings().deckSort || 'level', q: DECK_SEARCH.get(key) || '' };
+  const cell = (e) => {
+    const c = cards.get(e.id);
+    if (!c) return vs.view === 'list' ? `<li class="drow missing"><b>${e.qty}×</b><span>${h(e.name || e.id)}</span><small>${h(e.id)} · not found</small></li>` : `<div class="card missing">${h(e.name || e.id)} ×${e.qty}</div>`;
+    if (vs.view === 'list') return `<li><button class="drow" data-id="${h(e.id)}"><b>${e.qty}×</b><i class="cdot" style="--c:${COLOR_DOT[c.colors?.[0]] || '#888'}"></i><span>${h(c.name)}</span><small>${h(e.id)}${c.level != null ? ` · Lv.${c.level}` : ''}${c.playCost != null ? ` · ${c.playCost}` : ''}</small></button></li>`;
+    return `<button class="card dk" data-id="${h(e.id)}">${cardFace(makeDef(c), { small: true })}<i class="qty">×${e.qty}</i></button>`;
+  };
+  const group = (label, list) => (list.length ? `<h4>${label} (${list.reduce((n, e) => n + e.qty, 0)})</h4>${vs.view === 'list' ? `<ul class="dlist">${list.map(cell).join('')}</ul>` : `<div class="cardrow wrap">${list.map(cell).join('')}</div>`}` : '');
+  const cardsHtml = () => {
+    const f = (l) => sortEntries(filterEntries(l, cards, vs.q), cards, vs.sort);
+    const main = f(deck.main); const eggs = f(deck.eggs);
+    if (!main.length && !eggs.length) return '<p class="hint">No cards match.</p>';
+    if (vs.sort !== 'level') return group('Digi-Eggs', eggs) + group('Main deck', main);
+    const t = (x) => cards.get(x.id)?.type;
+    const levels = [...new Set(main.filter((x) => t(x) === 'Digimon').map((x) => cards.get(x.id).level ?? 0))].sort((a, b) => a - b);
+    return group('Digi-Eggs', eggs) + levels.map((n) => group(n ? `Level ${n}` : 'Digimon', main.filter((x) => t(x) === 'Digimon' && (cards.get(x.id).level ?? 0) === n))).join('')
+      + group('Tamers', main.filter((x) => t(x) === 'Tamer')) + group('Options', main.filter((x) => t(x) === 'Option')) + group('Other', main.filter((x) => !['Digimon', 'Tamer', 'Option'].includes(t(x))));
+  };
   app.innerHTML = `<div class="screen"><div class="bar"><button class="icon" data-k="back">←</button><h2>${h(deck.title)}</h2><span></span></div>
     <div class="acts"><button class="btn go" data-k="play">▶ Play with this deck</button><button class="btn go" data-k="lab">Deck Lab</button>${isDemo ? '' : '<button class="btn ghost" data-k="edit">✎ Edit cards</button>'}<button class="btn ghost" data-k="export">Export</button>${deck.starter ? '<button class="btn ghost" data-k="copy">Save a copy</button>' : ''}${isDemo ? '' : '<button class="btn ghost" data-k="rename">Rename</button><button class="btn ghost danger" data-k="del">Delete</button>'}</div>
     ${deck.blurb ? `<p class="hint">${h(deck.blurb)}</p>` : ''}
     ${warns.length ? `<ul class="warns">${warns.map((w) => `<li>${h(w)}</li>`).join('')}</ul>` : ''}
     ${manual.size ? `<p class="hint">${manual.size} card${manual.size > 1 ? 's have' : ' has'} text the game can't do by itself yet (shown as a manual step in play): ${h([...manual].slice(0, 8).join(', '))}${manual.size > 8 ? '…' : ''}</p>` : '<p class="hint ok">Every card in this deck is automated.</p>'}
-    ${group('Digi-Eggs', deck.eggs)}${[3, 4, 5, 6, 7].map((n) => group(`Level ${n}`, lv(n))).join('')}${group('Tamers', byType('Tamer'))}${group('Options', byType('Option'))}</div>`;
+    <div class="decktools"><input type="search" name="dq" placeholder="Search name, number, trait…" value="${h(vs.q)}" aria-label="Search this deck">
+      <select name="dsort" aria-label="Sort"><option value="level" ${vs.sort === 'level' ? 'selected' : ''}>Level, then colour</option><option value="cost" ${vs.sort === 'cost' ? 'selected' : ''}>Cost</option><option value="name" ${vs.sort === 'name' ? 'selected' : ''}>Name</option></select>
+      <div class="seg" role="group" aria-label="View"><button data-view="grid" class="${vs.view === 'grid' ? 'on' : ''}" aria-pressed="${vs.view === 'grid'}">▦ Grid</button><button data-view="list" class="${vs.view === 'list' ? 'on' : ''}" aria-pressed="${vs.view === 'list'}">☰ List</button></div></div>
+    <div class="deckcards">${cardsHtml()}</div></div>`;
+  const redraw = () => { $('.deckcards', app).innerHTML = cardsHtml(); };
+  $('[name=dq]', app).oninput = (e) => { vs.q = e.target.value; DECK_SEARCH.set(key, vs.q); redraw(); };
+  $('[name=dsort]', app).onchange = (e) => { vs.sort = e.target.value; saveSettings({ ...getSettings(), deckSort: vs.sort }); redraw(); };
   app.onclick = async (e) => {
     const k = e.target.closest('[data-k]')?.dataset.k;
     if (k === 'back') return go('decks');
     if (k === 'play') return go('play', { mine: key });
     if (k === 'lab') return go('decklab', key);
     if (k === 'edit') return go('deckedit', key);
-    if (k === 'export') { const t = deckToText(deck); try { await navigator.clipboard.writeText(t); toast('Deck list copied'); } catch { download(`${deck.title}.txt`, t); } return; }
+    const vb = e.target.closest('[data-view]');
+    if (vb) { vs.view = vb.dataset.view; saveSettings({ ...getSettings(), deckView: vs.view }); app.querySelectorAll('[data-view]').forEach((b) => { b.classList.toggle('on', b === vb); b.setAttribute('aria-pressed', b === vb); }); return redraw(); }
+    if (k === 'export') return exportSheet(deck);
     if (k === 'copy') { const copy = saveDeck({ title: deck.title.replace(/^ST-\d+: /, '') + ' (my copy)', main: deck.main, eggs: deck.eggs, notes: [] }); toast('Saved to My decks — edit it from there'); return go('deck', copy.id); }
     if (k === 'rename') { const n = prompt('Deck name', deck.title); if (n) { deck.title = n; saveDeck(deck); go('deck', key); } return; }
     if (k === 'del') { if (confirm(`Delete ${deck.title}?`)) { deleteDeck(key); go('decks'); } return; }
     const c = e.target.closest('[data-id]'); if (c) sheet(cardDetails(makeDef(cards.get(c.dataset.id))), { tall: true });
   };
 };
+
+const DECK_SEARCH = new Map();
+const COLOR_DOT = { Red: '#e0483e', Blue: '#2f7fd8', Yellow: '#e8c43a', Green: '#3aa35b', Black: '#3b3f46', Purple: '#7d4bbf', White: '#d9dde3' };
+// Export: the egg deck and the main deck as text, or a Tabletop Simulator list.
+function exportSheet(deck) {
+  const n = (l) => l.reduce((t, e) => t + e.qty, 0);
+  const s = sheet(`<h3>Export ${h(deck.title)}</h3><p class="hint">${n(deck.main)} cards + ${n(deck.eggs)} Digi-Egg${n(deck.eggs) === 1 ? '' : 's'}. Card numbers and names only.</p>
+    <div class="acts col"><button class="btn go" data-x="text">Copy deck list (with Digi-Eggs)</button><button class="btn ghost" data-x="tts">Copy Tabletop Simulator list</button><button class="btn ghost" data-x="file">Download .txt</button></div>`);
+  s.el.onclick = async (e) => {
+    const x = e.target.closest('[data-x]')?.dataset.x; if (!x) return;
+    const text = x === 'tts' ? deckExportTTS(deck) : deckExportText(deck);
+    if (x === 'file') { download(`${deck.title}.txt`, text); s.close(); return; }
+    try { await navigator.clipboard.writeText(text); toast(x === 'tts' ? 'TTS list copied' : 'Deck list copied'); } catch { download(`${deck.title}.txt`, text); }
+    s.close();
+  };
+}
 
 // ---------- learn ----------
 const HOW = `<h3>How to play (the short version)</h3>
@@ -260,13 +355,16 @@ const HOW = `<h3>How to play (the short version)</h3>
   <p><b>Digivolving:</b> put a Digimon from your hand on top of one of yours that matches the colour and level, pay the small digivolve cost, and draw a card. The cards underneath give their <i>inherited</i> effects to the new top card.</p>
   <p><b>Attacking:</b> suspend an unsuspended Digimon (not one played this turn, unless it has Rush) to attack the player or one of their suspended Digimon. Attacking the player checks their top security card: Digimon there battle yours (higher DP wins), Tamers and Options use their [Security] effect.</p>
   <p><b>Keywords:</b> Blocker (can take an attack instead), Security A. +1 (check one more card), Rush, Piercing, Jamming, Recovery, De-Digivolve…</p>`;
-function helpSheet() { sheet(HOW, { tall: true }); }
+function helpSheet() { howToPlay({ onGuided: guidedMatch }); }
 screens.learn = () => {
-  app.innerHTML = `<div class="screen"><div class="bar"><button class="icon" data-k="back">←</button><h2>Learn</h2><span></span></div>${HOW}
+  app.innerHTML = `<div class="screen"><div class="bar"><button class="icon" data-k="back">←</button><h2>Learn</h2><span></span></div>
+    <div class="acts"><button class="btn go" data-k="guided">▶ Guided first match</button><button class="btn ghost" data-k="howto">How to play (6 cards)</button></div>${HOW}
     <h4>Practice</h4><div class="acts col">${DEMO_DECKS.map((d) => `<button class="btn ghost" data-demo="${d.key}"><b>${h(d.title)}</b>&nbsp;<small>${h(d.blurb)}</small></button>`).join('')}</div>
     <p class="hint">Practice games use invented demo cards and an Easy AI.</p></div>`;
   app.onclick = (e) => {
     if (e.target.closest('[data-k=back]')) return go('home');
+    if (e.target.closest('[data-k=guided]')) return guidedMatch();
+    if (e.target.closest('[data-k=howto]')) return helpSheet();
     const d = e.target.closest('[data-demo]'); if (d) startGame({ mine: d.dataset.demo, theirs: DEMO_DECKS.find((x) => x.key !== d.dataset.demo).key, level: 'easy', first: 'me' });
   };
 };
@@ -280,8 +378,13 @@ screens.settings = () => {
     <label class="check"><input type="checkbox" name="showImages" ${s.showImages ? 'checked' : ''}> Show card images (from DigimonCard.io)</label>
     <label class="field">Playmat<select name="playmat">${[['duel', 'Duel (orange and blue halves)'], ['theme', 'Match my theme'], ['plain', 'Plain']].map(([v, l]) => `<option value="${v}" ${(s.playmat || 'duel') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
     <label class="check"><input type="checkbox" name="haptics" ${s.haptics !== false ? 'checked' : ''}> Vibrate on attacks, security checks and wins</label>
-    <label class="check"><input type="checkbox" name="motion" ${s.motion !== false ? 'checked' : ''}> Animations</label>
+    <label class="field">Animation pace<select name="pace">${[['normal', 'Normal'], ['fast', 'Fast'], ['off', 'Off (no animations)']].map(([v, l]) => `<option value="${v}" ${paceOf(s) === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    <label class="check"><input type="checkbox" name="chips" ${s.chips !== false ? 'checked' : ''}> Show effect chips (“[When Digivolving] Greymon”) as effects resolve</label>
+    <h4>Gameplay warnings</h4>
     <label class="check"><input type="checkbox" name="confirmPass" ${s.confirmPass ? 'checked' : ''}> Ask before passing with memory left</label>
+    <label class="check"><input type="checkbox" name="warnCostly" ${s.warnCostly !== false ? 'checked' : ''}> Warn before a play that ends my turn while cheaper plays are left</label>
+    <label class="check"><input type="checkbox" name="autoOrder" ${s.autoOrder !== false ? 'checked' : ''}> Auto-order my effects (off: I choose which resolves first)</label>
+    <label class="check"><input type="checkbox" name="coachAgain" ${s.coachDone ? '' : 'checked'}> Offer the guided first match on the home screen</label>
     <label class="field">AI cards with text the game can't do<select name="aiManual"><option value="notice" ${s.aiManual === 'notice' ? 'selected' : ''}>Tell me</option><option value="skip" ${s.aiManual === 'skip' ? 'selected' : ''}>Skip quietly</option></select></label>
     <div class="acts"><button class="btn go" data-k="save">Save</button></div>
     ${themePickerHtml(s)}
@@ -301,7 +404,7 @@ screens.settings = () => {
     if (k === 'devlock') { lockDev(); toast('Dev menu locked'); return go('settings'); }
     if (k === 'save') {
       const v = (n) => $(`[name=${n}]`, app);
-      saveSettings({ ...getSettings(), name: v('name').value.trim() || 'You', aiSpeed: +v('aiSpeed').value, showImages: v('showImages').checked, playmat: v('playmat').value, haptics: v('haptics').checked, motion: v('motion').checked, confirmPass: v('confirmPass').checked, aiManual: v('aiManual').value });
+      saveSettings({ ...getSettings(), name: v('name').value.trim() || 'You', aiSpeed: +v('aiSpeed').value, showImages: v('showImages').checked, playmat: v('playmat').value, haptics: v('haptics').checked, pace: v('pace').value, motion: v('pace').value !== 'off', chips: v('chips').checked, confirmPass: v('confirmPass').checked, warnCostly: v('warnCostly').checked, autoOrder: v('autoOrder').checked, coachDone: !v('coachAgain').checked, aiManual: v('aiManual').value });
       applyPrefs(); toast('Saved'); go('home');
     }
   };

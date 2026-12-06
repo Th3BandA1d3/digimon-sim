@@ -32,8 +32,21 @@ export const DEFAULT_SETTINGS = {
   playmat: 'duel',        // 'duel' (orange/blue halves) | 'theme' (theme colours) | 'plain'
   motion: true,           // animations (off = reduce motion)
   theme: 'dark',         // 'dark' | 'light' | 'custom' (customTheme: { accent, bg, panel, ink }) — see js/theme.js
+  pace: 'normal',         // animation pace: 'off' | 'fast' | 'normal' (motion is kept in step: off ⇔ motion false)
+  autoOrder: true,        // when two of my effects trigger together, resolve them in the default order without asking
+  warnCostly: true,       // ask before an action that would end my turn while cheaper plays are left
+  chips: true,            // show "[When Digivolving] Greymon" chips when an effect resolves
+  coachDone: false,       // the guided first match was finished or skipped
+  deckView: 'grid',       // deck page: 'grid' | 'list'
+  deckSort: 'level',      // deck page: 'level' (then colour) | 'cost' | 'name'
 };
-export function getSettings() { return { ...DEFAULT_SETTINGS, ...read(SETTINGS, {}) }; }
+export function getSettings() {
+  const saved = read(SETTINGS, {});
+  const s = { ...DEFAULT_SETTINGS, ...saved };
+  if (!('pace' in saved) && saved.motion === false) s.pace = 'off'; // older saves only had the motion switch
+  s.motion = s.pace !== 'off';
+  return s;
+}
 export function saveSettings(s) { write(SETTINGS, s); }
 
 export function addRecord(r) { const all = read(RECORDS, []); all.unshift({ ...r, date: Date.now() }); write(RECORDS, all.slice(0, 300)); }

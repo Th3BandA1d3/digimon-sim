@@ -1,10 +1,10 @@
 // Offline support: the app shell is cached on install; card images are cached as you see them.
 // Bump VERSION (and APP_VERSION in js/devfixes.js) when you change any app file so phones pick up the update.
-const VERSION = 'v1.10';
+const VERSION = 'v1.11';
 const SHELL = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png',
   'js/app.js', 'js/util.js', 'js/cards.js', 'js/engine.js', 'js/ai.js', 'js/deckparse.js', 'js/carddb.js', 'js/storage.js', 'js/theme.js', 'js/analysis.js',
-  'js/devfixes.js', 'js/rulefixes.js', 'js/data/demo.js', 'js/data/starters.js', 'js/ui/dom.js', 'js/ui/board.js', 'js/ui/devui.js', 'js/ui/explain.js', 'js/ui/hold.js', 'js/ui/drag.js',
+  'js/devfixes.js', 'js/rulefixes.js', 'js/data/demo.js', 'js/data/starters.js', 'js/ui/dom.js', 'js/ui/board.js', 'js/ui/devui.js', 'js/ui/explain.js', 'js/ui/hold.js', 'js/ui/drag.js', 'js/ui/uilogic.js', 'js/ui/prompts.js', 'js/ui/fx.js', 'js/ui/coach.js',
 ];
 const IMG = 'img-v1';
 const MAX_IMAGES = 2000;

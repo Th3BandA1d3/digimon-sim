@@ -109,6 +109,16 @@ export class AIController {
     if (trade.length && target === 'player') return trade[0];
     return null;
   }
+  // Simultaneous triggers: draw / memory / search effects first, then removal, then the rest (stable otherwise).
+  async chooseOrder(g, pl, items) {
+    const rank = (it) => {
+      const ty = it.types || []; const t = String(it.label || '').toLowerCase();
+      if (ty.some((x) => ['draw', 'memory', 'setMemory', 'reveal', 'recovery', 'hatch'].includes(x)) || /draw|memory|reveal/.test(t)) return 0;
+      if (ty.some((x) => ['delete', 'deleteTotal', 'bounce', 'bottom', 'deDigivolve', 'costDelete'].includes(x)) || /delete|de-digivolve|return .* to/.test(t)) return 1;
+      return 2;
+    };
+    return items.map((it, i) => ({ i, r: rank(it) })).sort((a, b) => a.r - b.r || a.i - b.i).map((x) => x.i);
+  }
   async confirm(g, pl, prompt, { kind, effect, dp, mine } = {}) {
     if (effect?.type === 'memory' && effect.n < 0) return false;
     if (kind === 'raid') return mine > dp;

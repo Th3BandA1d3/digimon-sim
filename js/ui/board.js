@@ -1,5 +1,5 @@
 // Game screen: the board, the human player's controller, watch mode, manual steps and the end-of-game sheet.
-import { $, $$, h, toast, sheet } from './dom.js';
+import { $, $$, h, toast, sheet, download } from './dom.js';
 import { abilityLabel } from '../cards.js';
 import { kwText } from '../engine.js';
 import { getSettings } from '../storage.js';
@@ -7,6 +7,11 @@ import { devOn, recordFound } from '../devfixes.js';
 import { sleep } from '../util.js';
 import { PREVIEW, installHold } from './hold.js';
 import { attachDrag } from './drag.js';
+import { Game } from '../engine.js';
+import { memAfter, costlyWarning, costNote, predictBattle, logToText, kwChips } from './uilogic.js';
+import { orderSheet, blockerSheet } from './prompts.js';
+import { SecurityReveal, timingChip } from './fx.js';
+import { Coach } from './coach.js';
 
 const COLOR_HEX = { Red: '#e0483e', Blue: '#2f7fd8', Yellow: '#e8c43a', Green: '#3aa35b', Black: '#3b3f46', Purple: '#7d4bbf', White: '#d9dde3', Colorless: '#8a8f96' };
 const bg = (def) => { const cs = def.colors.map((c) => COLOR_HEX[c] || '#777'); return cs.length > 1 ? `linear-gradient(135deg, ${cs.join(', ')})` : cs[0]; };
@@ -27,15 +32,24 @@ export function cardDetails(def, extra = '') {
     <h3>${h(def.name)} <small>${h(def.id || '')}</small></h3>
     <p class="hint">${h(def.type)}${def.level != null ? ` · Lv.${def.level}` : ''}${def.playCost != null ? ` · ${def.type === 'Option' ? 'use' : 'play'} cost ${def.playCost}` : ''}${def.dp != null ? ` · ${def.dp} DP` : ''} · ${def.colors.map(h).join('/')}${def.traits.length ? ` · ${h(def.traits.join(', '))}` : ''}</p>
     ${ev ? `<p class="hint">Digivolve: ${ev}</p>` : ''}
-    ${def.main ? `<p class="ctext">${h(def.main).replace(/\n/g, '<br>')}</p>` : ''}
-    ${def.inheritedText ? `<p class="ctext inh"><b>Inherited:</b> ${h(def.inheritedText)}</p>` : ''}
-    ${def.securityText ? `<p class="ctext"><b>Security:</b> ${h(def.securityText)}</p>` : ''}
-    ${kws || ikws ? `<p class="hint">${kws ? `Keywords: ${h(kws)}` : ''}${ikws ? ` · Inherited: ${h(ikws)}` : ''}</p>` : ''}
+    ${def.main ? `<p class="ctext">${richText(def.main)}</p>` : ''}
+    ${def.inheritedText ? `<p class="ctext inh"><b>Inherited:</b> ${richText(def.inheritedText)}</p>` : ''}
+    ${def.securityText ? `<p class="ctext sec"><b>Security:</b> ${richText(def.securityText)}</p>` : ''}
+    ${kws || ikws ? `<div class="kwchips">${kwChips(def.kw).map((c) => chipHtml(c)).join('')}${kwChips(def.inhKw).map((c) => chipHtml(c, true)).join('')}</div>` : ''}
     ${def.manual.length ? `<p class="warnline">Not automated: ${def.manual.map(h).join(' · ')}</p>` : ''}
     ${extra}</div>`;
 }
 
-installHold((def) => cardDetails(def));
+// Card text with its timing tags ([On Play]) and keywords (<Blocker>) picked out, one ability per line.
+const TAGS = "On Play|When Digivolving|When Attacking|On Deletion|Main|Your Turn|Opponent&#39;s Turn|All Turns|Start of Your[^\\]]*|End of Your[^\\]]*|End of Attack|End of All Turns|Counter|Security|Hand|Trash|Breeding|Once Per Turn|Twice Per Turn";
+const TAG_RE = new RegExp(`\\[(?:${TAGS})\\]`, 'g');
+function richText(t) {
+  return h(t).replace(new RegExp(`(?<=[.)]) (?=\\[(?:${TAGS})\\])`, 'g'), '\n')
+    .replace(TAG_RE, (m) => `<b class="ttag">${m}</b>`).replace(/&lt;([^&\n]{2,40})&gt;/g, '<b class="kwtag">&lt;$1&gt;</b>').replace(/\n/g, '<br>');
+}
+const chipHtml = (c, inh = false) => `<span class="kwchip ${inh ? 'inh' : ''}"><b>${h(c.label)}${inh ? ' · inherited' : ''}</b>${c.tip ? `<small>${h(c.tip)}</small>` : ''}</span>`;
+
+installHold((def) => `<div class="holdwide">${cardDetails(def)}</div>`);
 
 // ---------- the human player's controller: every choice is a prompt on the board or a sheet ----------
 export class HumanController {
@@ -43,7 +57,7 @@ export class HumanController {
   async mulligan(g, pl) {
     return new Promise((res) => {
       const s = sheet(`<h3>Your opening hand</h3><div class="cardrow">${pl.hand.map((c) => `<div class="card">${cardFace(c.def, { small: true })}</div>`).join('')}</div>
-        <p class="hint">You can redraw once: your hand goes back, the deck is shuffled and you draw 5 new cards. Many players redraw when there's no level 3 Digimon.</p>
+        <p class="hint">You can redraw once: your hand goes back, the deck is shuffled and you draw 5 new cards. Many players redraw when there's no level 3 Digimon.</p>${this.view.coach?.tip('mulligan') || ''}
         <div class="acts"><button class="btn go" data-k="keep">Keep</button><button class="btn ghost" data-k="re">Redraw</button></div>`, { dismissable: false });
       s.el.onclick = (e) => { const b = e.target.closest('[data-k]'); if (!b) return; s.close(); res(b.dataset.k === 're'); };
     });
@@ -51,13 +65,38 @@ export class HumanController {
   async breeding(g, pl, opts) {
     const b = pl.breeding ? g.top(pl.breeding).def : null;
     const label = { hatch: 'Hatch a Digi-Egg', move: `Move ${b?.name || ''} to the battle area`, skip: 'Do nothing' };
-    return this.view.ask(`<h3>Breeding phase</h3><p class="hint">Do one thing: hatch an egg into the breeding area, move the Digimon there into battle, or nothing. Digimon in the breeding area can't be attacked or affected — a safe place to digivolve.</p>`,
+    return this.view.ask(`<h3>Breeding phase</h3><p class="hint">Do one thing: hatch an egg into the breeding area, move the Digimon there into battle, or nothing. Digimon in the breeding area can't be attacked or affected — a safe place to digivolve.</p>${this.view.coach?.tip('breed') || ''}`,
       opts.map((o) => [o, label[o], o === 'skip' ? 'ghost' : 'go']), { phase: 'Breeding' });
   }
-  async chooseAction(g, pl, acts) {
-    this.view.acts = acts;
+  // opts.kind: 'blitz' | 'vortex' — an attack offered outside the main phase (only attacks plus "Don't attack").
+  async chooseAction(g, pl, acts, opts = {}) {
+    this.view.acts = acts; this.view.actKind = opts.kind || null;
     this.view.render();
-    return new Promise((res) => { this.view.resolveAction = (a) => { this.view.resolveAction = null; this.view.acts = null; res(a); }; });
+    return new Promise((res) => {
+      const finish = (a) => {
+        // In blitz/vortex mode the "pass" is the engine's own "Don't attack" action.
+        if (a?.type === 'pass' && this.view.actKind) a = acts.find((x) => x.type === 'pass') || a;
+        this.view.resolveAction = null; this.view.acts = null; this.view.actKind = null; this.view.previewMem(null); res(a);
+      };
+      const pick = async (a) => {
+        // Gameplay warning: this would end the turn (and give the opponent memory) while cheaper plays are left.
+        const w = getSettings().warnCostly !== false ? costlyWarning(a, acts, g.mem(pl)) : null;
+        if (w) {
+          this.view.previewMem(a.cost);
+          const ok = await this.view.ask(`<h3>This ends your turn</h3><p>${h(a.label)} costs ${a.cost}: your opponent gets <b>${w.oppGets} memory</b>.</p><p class="hint">You still have ${w.cheaper} cheaper play${w.cheaper > 1 ? 's' : ''} that keep${w.cheaper > 1 ? '' : 's'} your turn going. (Turn this warning off in Settings.)</p>`,
+            [['y', `Do it — opp. gets ${w.oppGets}`, 'go'], ['n', 'Keep playing', 'ghost']]);
+          this.view.previewMem(null);
+          if (ok !== 'y') return;
+        }
+        if (this.view.resolveAction === pick) finish(a);
+      };
+      this.view.resolveAction = pick;
+    });
+  }
+  // Two or more of my effects triggered together: which goes first? null = keep the default order.
+  async chooseOrder(g, pl, items) {
+    if (!items?.length || items.length < 2 || getSettings().autoOrder !== false) return null;
+    return orderSheet(items);
   }
   async chooseTarget(g, pl, list, prompt, opts = {}) {
     if (!list.length) return null;
@@ -77,15 +116,36 @@ export class HumanController {
       };
     });
   }
-  async chooseBlocker(g, pl, attacker, target, blockers) {
-    const r = await this.view.ask(`<h3>Block?</h3><p>${h(g.top(attacker).def.name)} (${g.dp(attacker)} DP${g.checks(attacker) > 1 ? `, checks ${g.checks(attacker)}` : ''}) is attacking ${target === 'player' ? 'you' : h(g.top(target).def.name)}.</p><p class="hint">A blocker suspends and battles the attacker instead.</p>`,
-      [...blockers.map((b, i) => [String(i), stackTile(g, b), 'tile']), ['', 'No block', 'ghost']], { raw: true });
-    return r === '' || r == null ? null : blockers[+r];
+  async chooseBlocker(g, pl, attacker, target, blockers, { forced = false } = {}) {
+    const adp = g.dp(attacker); const checks = g.checks(attacker); const k = g.kw(attacker);
+    let noBlockText;
+    if (target === 'player') noBlockText = `→ ${checks} security check${checks === 1 ? '' : 's'} (${pl.security.length} left)`;
+    else { const tdp = g.dp(target); const p = predictBattle(adp, tdp); noBlockText = `→ ${g.top(target).def.name} ${p.defDies ? 'is deleted' : 'survives'}`; }
+    const tip = this.view.coach?.tip('block') || '';
+    const i = await blockerSheet({ def: g.top(attacker).def, name: g.top(attacker).def.name, dp: adp, checks, piercing: !!k.piercing, targetText: target === 'player' ? 'you' : g.top(target).def.name, noBlockText, tip, forced },
+      blockers.map((b) => ({ def: g.top(b).def, name: g.top(b).def.name, dp: g.dp(b) })), cardFace);
+    return i == null ? null : blockers[i];
   }
-  async confirm(g, pl, prompt) {
-    return (await this.view.ask(`<p>${h(prompt)}</p>`, [['y', 'Yes', 'go'], ['n', 'No', 'ghost']])) === 'y';
+  async confirm(g, pl, prompt, opts = {}) {
+    const w = CONFIRM[opts.kind] || {};
+    const html = `${w.title ? `<h3 class="ctitle ${w.tone || ''}">${w.icon || ''} ${h(w.title)}</h3>` : ''}<p>${h(prompt)}</p>${w.hint ? `<p class="hint">${h(w.hint)}</p>` : ''}`;
+    return (await this.view.ask(html, [['y', w.yes || 'Yes', 'go'], ['n', w.no || 'No', 'ghost']])) === 'y';
   }
 }
+// Wording for the engine's yes/no questions, by kind.
+const CONFIRM = {
+  blitz: { title: 'Blitz', icon: '⚡', tone: 'hot', yes: 'Attack now', no: 'Not now', hint: 'Your opponent has memory, so this Digimon may attack right away.' },
+  vortex: { title: 'Vortex', icon: '🌀', tone: 'hot', yes: 'Attack', no: 'Skip', hint: 'End of turn: this Digimon may attack one of your opponent\'s Digimon.' },
+  counter: { title: 'Counter', icon: '↩', tone: 'hot', yes: 'Use it', no: 'Don\'t use', hint: 'Your opponent is attacking: you can respond before blockers are chosen.' },
+  saveCard: { title: 'Save', icon: '🛟', yes: 'Place it', no: 'No', hint: 'The card goes under one of your Tamers instead of the trash.' },
+  save: { title: 'Save your Digimon?', icon: '🛡', yes: 'Save it', no: 'Let it go' },
+  optional: { yes: 'Yes, do it', no: 'Skip' },
+  overclock: { title: 'Overclock', icon: '⚙', yes: 'Attack', no: 'Skip' },
+  raid: { title: 'Raid', icon: '⚔', yes: 'Switch target', no: 'Keep target' },
+  alliance: { title: 'Alliance', icon: '🤝', yes: 'Suspend one', no: 'No' },
+  blast: { title: 'Blast Digivolve', icon: '💥', tone: 'hot', yes: 'Digivolve', no: 'No' },
+  delay: { title: 'Delay', icon: '⏳', yes: 'Use it', no: 'Keep it' },
+};
 function stackTile(g, st) {
   const top = g.top(st).def;
   return `<span class="tile">${cardFace(top, { small: true, dp: g.dp(st) })}<span>${h(top.name)}<small>${g.dp(st)} DP${st.suspended ? ' · suspended' : ''}${st.cards.length > 1 ? ` · ${st.cards.length - 1} under` : ''}</small></span></span>`;
@@ -97,16 +157,32 @@ export class GameView {
   constructor(game, opts) {
     this.g = game; this.o = opts; this.root = opts.root; this.logLines = []; this.acts = null; this.resolveAction = null;
     this.me = game.players[0]; this.paused = false; this.stepWaiter = null; this.speed = getSettings().aiSpeed;
-    this.lastFx = null;
+    this.lastFx = null; this.sec = new SecurityReveal((def) => cardFace(def)); this.secWait = null;
+    this.coach = opts.coach && !opts.watch ? new Coach(this) : null;
   }
   io() {
     const s = getSettings();
     return {
-      log: (m, kind) => { this.logLines.push({ m, kind, t: this.g.turn }); this.flashLog(m, kind); },
+      log: (m, kind) => {
+        this.logLines.push({ m, kind, t: this.g.turn }); this.flashLog(m, kind);
+        // While a security card is up, what it did shows under it.
+        if (this.sec.open && kind !== 'turn' && !/^Security check:/.test(m)) this.sec.result(m.replace(/^Security battle: /, '').replace(/\.$/, ''), kind === 'delete' ? 'bad' : kind === 'win' ? 'good' : '');
+      },
       changed: () => this.render(),
-      fx: (kind, a) => { this.lastFx = { kind, uid: a?.uid }; this.feel(kind); if (kind === 'security' && a?.def) this.reveal(a.def); },
+      fx: (kind, a) => {
+        this.lastFx = { kind, uid: a?.uid }; this.feel(kind);
+        if (kind === 'security' && a?.def) this.secWait = this.reveal(a.def, a.owner);
+      },
+      // An ability starts resolving: a "[When Digivolving] Greymon" chip (security effects show in the reveal).
+      ability: (pl, ab, card, st, ctx) => {
+        if (!card?.def || !(ab?.effects?.length || ab?.unhandled?.length)) return;
+        const label = abilityLabel(ab) || (ab.delay ? '<Delay>' : 'Effect');
+        if (ctx?.security && this.sec.open) { this.sec.result(`${label} effect`, 'good'); return; }
+        timingChip(label, card.def.name, { mine: this.o.watch ? pl === this.g.players[0] : pl === this.me });
+      },
       pace: async (kind) => {
         const human = !this.o.watch && this.g.active === this.me && !this.me.isAI;
+        if (kind === 'security' && this.secWait) { const w = this.secWait; this.secWait = null; await w; }
         if (this.o.watch) { await this.watchGate(); return; }
         if (!human) await sleep(kind === 'attack' || kind === 'security' ? this.speed * 1.4 : this.speed);
       },
@@ -130,13 +206,26 @@ export class GameView {
   // A short buzz on phones for the big moments (Settings → Vibration).
   feel(kind) {
     if (getSettings().haptics === false || !navigator.vibrate) return;
-    const p = { attack: 15, security: 30, delete: [20, 40, 20], digivolve: 12, win: [60, 60, 120] }[kind]; if (p) try { navigator.vibrate(p); } catch { /* not allowed */ }
+    // Landing ticks (play, hatch, move, option) are a single short pulse.
+    const p = { attack: 15, security: 30, delete: [20, 40, 20], digivolve: 12, win: [60, 60, 120], play: 8, hatch: 8, move: 6, option: 8, tick: 5 }[kind]; if (p) try { navigator.vibrate(p); } catch { /* not allowed */ }
   }
-  // The security card flips up big in the middle of the board for a moment.
-  reveal(def) {
-    const el = document.createElement('div'); el.className = 'reveal';
-    el.innerHTML = `<div class="flip">${cardFace(def)}</div><small>Security check</small>`;
-    document.body.appendChild(el); setTimeout(() => el.classList.add('out'), 1050); setTimeout(() => el.remove(), 1400);
+  // The security card flips up big in the middle of the board, one at a time, with "N left" and what it did.
+  reveal(def, owner) {
+    const pl = owner || this.g.opp(this.g.active);
+    const who = !pl ? '' : pl === this.me && !this.o.watch ? 'Your security' : `${pl.name}'s security`;
+    return this.sec.show(def, { left: pl ? pl.security.length : 0, owner: who });
+  }
+  // Memory preview: ghost the pip where the marker would land if `cost` were paid now (null clears it).
+  previewMem(cost) {
+    const gEl = $('.gauge2', this.root); const tip = $('.memtip', this.root); if (!gEl) return;
+    gEl.classList.remove('preview', 'cross'); for (const el of gEl.querySelectorAll('.ghost, .path')) el.classList.remove('ghost', 'path');
+    if (tip) { tip.textContent = ''; tip.className = 'memtip'; }
+    if (cost == null || this.o.watch || !this.acts) return;
+    const now = this.g.mem(this.me); const m = memAfter(now, cost); const pips = gEl.children;
+    for (let v = Math.min(now, m.left); v <= Math.max(now, m.left); v++) pips[v + 10]?.classList.add('path');
+    pips[m.left + 10]?.classList.add('ghost');
+    gEl.classList.add('preview'); if (m.endsTurn) gEl.classList.add('cross');
+    if (tip) { tip.textContent = m.endsTurn ? `Ends your turn · opponent gets ${m.oppGets}` : `Cost ${cost} → ${m.left} memory left`; tip.className = `memtip on ${m.endsTurn ? 'bad' : ''}`; }
   }
   celebrate() {
     this.feel('win'); const el = document.createElement('div'); el.className = 'confetti';
@@ -160,6 +249,12 @@ export class GameView {
       <div class="controls"><div class="lastlog"></div><div class="btns"></div></div></div>`;
     this.root.onclick = (e) => this.click(e);
     if (!this.o.watch) attachDrag(this);
+    // Effect timing chips need to know when an ability starts. Until the engine calls io.ability itself,
+    // wrap this game's runAbility (UI side only; the engine is unchanged).
+    if (!/io\.ability/.test(Game.prototype.runAbility.toString()) && !this.g._chipWrap) {
+      const g = this.g; const orig = g.runAbility; g._chipWrap = true;
+      g.runAbility = function (pl, ab, st, card, ctx) { try { g.io.ability?.(pl, ab, card, st, ctx); } catch { /* cosmetic only */ } return orig.call(this, pl, ab, st, card, ctx); };
+    }
     this.render();
   }
   // One half of the playmat. Opponent (top, mirrored): Trash · Deck … Raising area · Security, then their battle area.
@@ -201,15 +296,17 @@ export class GameView {
     const keep = {}; for (const el of board.querySelectorAll('.field, .hand')) keep[el.dataset.side || 'hand'] = el.scrollLeft;
     const handEl = $('.hand', this.root); if (handEl) keep.hand = handEl.scrollLeft;
     board.innerHTML = `${this.sideHtml(g.players[1], false)}
-      <div class="mid">${this.gaugeHtml()}<div class="phase">${phase}${myMove ? ` · <b>${g.mem(this.me)} memory</b>` : ''}</div>${steps}</div>
+      <div class="mid">${this.gaugeHtml()}<span class="memtip" aria-live="polite"></span><div class="phase">${phase}${myMove ? ` · <b>${g.mem(this.me)} memory</b>` : ''}</div>${steps}</div>
       ${this.sideHtml(this.me, !this.o.watch)}`;
     for (const el of board.querySelectorAll('.field')) if (keep[el.dataset.side]) el.scrollLeft = keep[el.dataset.side];
     const h2 = $('.hand', board); if (h2 && keep.hand) h2.scrollLeft = keep.hand;
     const onlyPass = myMove && !this.acts.some((a) => a.type !== 'pass' && (a.cost ?? 0) <= Math.max(0, g.mem(this.me)));
     const btns = $('.controls .btns', this.root);
     if (this.o.watch) btns.innerHTML = `<button class="btn ghost" data-ui="pause">${this.paused ? '▶ Play' : '⏸ Pause'}</button>${this.paused ? '<button class="btn ghost" data-ui="step">Next ›</button>' : ''}<button class="btn ghost" data-ui="speed">${this.speed <= 300 ? 'Fast' : this.speed >= 1200 ? 'Slow' : 'Normal'}</button><button class="btn ghost" data-ui="log">Log</button><button class="btn ghost" data-ui="menu">☰</button>`;
+    else if (myMove && this.actKind) btns.innerHTML = `<span class="modebar hot">${this.actKind === 'blitz' ? '⚡ Blitz' : '🌀 Vortex'}: drag or tap a glowing Digimon to attack</span><button class="btn ghost" data-ui="pass">Don't attack</button><button class="btn ghost" data-ui="log">Log</button>`;
     else btns.innerHTML = `${myMove ? `<button class="btn go ${onlyPass ? 'nudge' : ''}" data-ui="pass">Pass <small>(opp. gets 3)</small></button>` : `<span class="hint wait">${g.winner ? '' : `${h(g.active.name)} is thinking<i class="dots"><b>.</b><b>.</b><b>.</b></i>`}</span>`}<button class="btn ghost" data-ui="log">Log</button><button class="btn ghost" data-ui="menu">☰</button>`;
     if (this.lastFx) setTimeout(() => { this.lastFx = null; }, 600);
+    if (this.coach) this.coach.check(() => ({ myMove: !!(this.acts && !this.o.watch && this.resolveAction && !this.actKind), acts: this.acts || [], onlyPass }));
   }
   // A banner across the board when the turn changes ("Your turn" / "Opponent's turn").
   turnBanner() {
@@ -232,7 +329,7 @@ export class GameView {
     if (ui === 'pass') {
       if (!this.resolveAction) return;
       const left = g.mem(this.me);
-      if (getSettings().confirmPass && left > 0) { const ok = await this.ask(`<p>Pass with ${left} memory left? Your opponent starts with 3.</p>`, [['y', 'Pass', 'go'], ['n', 'Keep playing', 'ghost']]); if (ok !== 'y') return; }
+      if (getSettings().confirmPass && left > 0 && !this.actKind) { const ok = await this.ask(`<p>Pass with ${left} memory left? Your opponent starts with 3.</p>`, [['y', 'Pass', 'go'], ['n', 'Keep playing', 'ghost']]); if (ok !== 'y') return; }
       return this.resolveAction({ type: 'pass' });
     }
     const info = e.target.closest('[data-info]');
@@ -241,8 +338,10 @@ export class GameView {
     const hc = e.target.closest('[data-hand]');
     if (hc) {
       const c = this.me.hand[+hc.dataset.hand]; if (!c) return;
-      const acts = (this.acts || []).filter((a) => a.card === c);
-      const r = await this.ask(cardDetails(c.def), [...acts.map((a, i) => [String(i), a.label, 'go']), ['', 'Close', 'ghost']]);
+      const acts = (this.acts || []).filter((a) => a.card === c); const mem = g.mem(this.me);
+      if (acts.length) this.previewMem(Math.min(...acts.map((a) => a.cost ?? 0)));
+      const r = await this.ask(cardDetails(c.def), [...acts.map((a, i) => [String(i), `${h(a.label)}<small class="cnote ${memAfter(mem, a.cost).endsTurn ? 'bad' : ''}">${h(costNote(a.cost, mem))}</small>`, 'go']), ['', 'Close', 'ghost']], { raw: true });
+      this.previewMem(null);
       if (r && this.resolveAction) this.resolveAction(acts[+r]);
       return;
     }
@@ -250,11 +349,19 @@ export class GameView {
     if (sb) {
       const st = this.findStack(sb.dataset.st); if (!st) return;
       const acts = (this.acts || []).filter((a) => a.st === st);
-      const under = st.cards.length > 1 ? `<h4>Digivolution cards</h4><div class="cardrow">${g.sources(st).map((c) => `<div class="card">${cardFace(c.def, { small: true })}</div>`).join('')}</div>` : '';
+      const under = this.stackView(st);
       const now = `<p class="hint">Now: ${g.dp(st)} DP${st.suspended ? ' · suspended' : ''}${kwText(g.kw(st)) ? ` · ${h(kwText(g.kw(st)))}` : ''}</p>`;
       const r = await this.ask(cardDetails(g.top(st).def, now + under), [...acts.map((a, i) => [String(i), a.label, a.type === 'digivolve' ? 'go' : 'go']), ['', 'Close', 'ghost']]);
       if (r && this.resolveAction) this.resolveAction(acts[+r]);
     }
+  }
+  // A stack's digivolution cards, fanned (top of the pile first), with inherited effects picked out.
+  stackView(st) {
+    const g = this.g; const src = g.sources(st).slice().reverse(); if (!src.length) return '';
+    const inh = src.filter((c) => c.def.inheritedText || Object.keys(c.def.inhKw || {}).some((k) => c.def.inhKw[k]));
+    return `<h4>Digivolution cards (${src.length})${inh.length ? ` · <span class="accent">${inh.length} with inherited effects</span>` : ''}</h4>
+      <div class="fan" style="--n:${src.length}">${src.map((c, i) => `<div class="fancard ${inh.includes(c) ? 'inh' : ''}" style="--i:${i}">${cardFace(c.def, { small: true })}</div>`).join('')}</div>
+      ${inh.length ? `<ul class="inhlist">${inh.map((c) => `<li><b>${h(c.def.name)}</b>${c.def.inheritedText ? `<span>${richText(c.def.inheritedText)}</span>` : ''}${kwText(c.def.inhKw) ? `<small>${h(kwText(c.def.inhKw))}</small>` : ''}</li>`).join('')}</ul>` : '<p class="hint">None of these cards have inherited effects.</p>'}`;
   }
   // Battle history with two views: every event (Play log) or just the cards each side put out (Card log).
   showLog(tab = 'play') {
@@ -268,8 +375,12 @@ export class GameView {
     }).filter(Boolean);
     const play = `<ol class="log">${this.logLines.slice(-250).map((l) => `<li class="${l.kind || ''}">${h(l.m)}</li>`).join('')}</ol>`;
     const cl = cards.length ? `<ul class="cardlog">${cards.slice(-150).map((c) => `<li class="${c.them ? 'them' : ''}"><small>T${c.t}</small><b>${h(c.card)}</b><small>${h(c.who)} · ${c.verb}</small></li>`).join('')}</ul>` : '<p class="hint">No cards played yet.</p>';
-    const s = sheet(`<h3>Battle history</h3><div class="logtabs"><button data-lt="play" class="${tab === 'play' ? 'on' : ''}">Play log</button><button data-lt="cards" class="${tab === 'cards' ? 'on' : ''}">Card log (${cards.length})</button></div>${tab === 'play' ? play : cl}`, { tall: true });
+    const s = sheet(`<div class="loghead"><h3>Battle history</h3><button class="btn ghost small" data-copy>Copy log</button></div><div class="logtabs"><button data-lt="play" class="${tab === 'play' ? 'on' : ''}">Play log</button><button data-lt="cards" class="${tab === 'cards' ? 'on' : ''}">Card log (${cards.length})</button></div>${tab === 'play' ? play : cl}`, { tall: true });
     s.el.querySelectorAll('[data-lt]').forEach((b) => (b.onclick = () => { if (b.dataset.lt === tab) return; s.close(); setTimeout(() => this.showLog(b.dataset.lt), 210); }));
+    s.el.querySelector('[data-copy]').onclick = async () => {
+      const g = this.g; const text = logToText(this.logLines, { players: names, turn: g.turn, winner: g.winner?.name, reason: g.reason });
+      try { await navigator.clipboard.writeText(text); toast('Log copied'); } catch { download('digimon-sim-log.txt', text); }
+    };
     const box = $('.log', s.el) || $('.cardlog', s.el); if (box) box.scrollTop = box.scrollHeight;
     s.el.scrollTop = s.el.scrollHeight;
   }
