@@ -35,6 +35,15 @@
 
 - Rebuild (v1.11): rules fixes (revealed cards go to the deck bottom, kw recursion guard, turn-player-first triggers with `orderTriggers` → `ctrl.chooseOrder`, `deleteMany`, Twice Per Turn counts, opponent's-turn start/end timings, Blitz/Collision/Progress/Vortex/Iceclad/Save/Decoy/Scapegoat, generic [Counter], `isDeckLegal`); parser coverage 822 → 1120 real cards (`parseEvoSpec`/`evoFits`, colour DNA via `dnaSide`, `parseCond2`/`fieldCount`, `cardPhrase`, `evoReduce`, `mayAttack`, `revealPlay`…); UI: `ui/prompts.js` (order/blocker sheets), `ui/fx.js` (security reveal, timing chips via `io.ability`), `ui/coach.js` (How to play + guided match), `ui/uilogic.js` (costly-play warning, memory preview, log text). `node tests/run.mjs` also runs rules2/parser2/ui2.
 
+- Dev menu v1.12 (after Commander Realms' v28–v1.86 dev tools):
+  - `js/devadvice.js` (no DOM): `diagnose(text, info)` → `{ ok, problems: [{ part, kind: event|cond|cost|keyword|who|effect|timing, why, tip }], nearest, rewrites, note }`; `WORDINGS` is the list of known-good game wordings used for "Closest wordings" (a test checks each parses); `rewrites()` simplifies a sentence until it parses.
+  - `js/ui/explain.js`: plain words for every effect type, condition (`explainCond`), trigger (`explainEvent`) and always-on kind (`explainStatic`). `tests/dev2.mjs` fails if the parser gains a kind without words.
+  - Fix editor: "How to fix it" panel, tap a closest wording to insert it, "Start a note for me", ▶ Test this card. Found and Cards show the reason per line.
+  - Card editor (Cards → ✎ Edit text): whole-card overrides `{ main, inherited, security, notes, enabled }` in `digisim.dev.cards.v1`, applied by `makeDef` (via `cardOverride(id)`, only while dev mode is on); a note sends a `digimon-sim-card-edit` issue.
+  - Options tab (`DEV_OPTION_LIST`, `devOpt(k)` = value only while unlocked): ⚠ badges on cards with manual text, opponent's hand face up, log every ability in plain words, fixed seed, memory for test games.
+  - ▶ Test this card (`devTools.sandbox(id)` in app.js): demo decks, 4 copies added, one in hand, memory from Options, via `game.testSetup` (runs at the end of `start()`).
+  - Guide tab replaces Syntax: the fix workflow step by step, tips, then the wording reference. `youGrammar` in engine.js fixes "You goes first" in logs.
+
 ## Tests
 - `node tests/run.mjs` — parser, deck formats, API mapping, rules (memory, digivolve, security, blocking, Piercing,
   Jamming, security Tamers/Options, statics), fixes, and 30 full AI games.

@@ -2,7 +2,7 @@
 // builder, and sending a fix to Claude as a GitHub issue. Safe to import in Node (no DOM).
 import { SHIPPED_FIXES } from './rulefixes.js';
 
-export const APP_VERSION = 'v1.11'; // keep in step with VERSION in sw.js
+export const APP_VERSION = 'v1.12'; // keep in step with VERSION in sw.js
 export const REPO = 'Th3BandA1d3/digimon-sim';
 const FIXES = 'digisim.dev.fixes.v1';
 const FOUND = 'digisim.dev.found.v1';
@@ -200,3 +200,29 @@ export async function sendIssue(issue) {
     return { ok: false, error: `GitHub said ${r.status}${r.status === 401 ? ' (token not accepted)' : ''}` };
   } catch { return { ok: false, error: 'No connection to GitHub' }; }
 }
+
+// ---------- card editor: whole-card text overrides (Dev → Cards → Edit text), like Commander Realms' card editor ----------
+// { [id]: { main, inherited, security, notes, at } } — applied by makeDef before parsing, on this device only.
+const CARDS = 'digisim.dev.cards.v1';
+export const listCardOverrides = () => read(CARDS, {});
+export function cardOverride(id) { if (!id || !devOn()) return null; const o = listCardOverrides()[String(id).toUpperCase()]; return o && o.enabled !== false ? o : null; }
+export function saveCardOverride(id, o) { const all = listCardOverrides(); const k = String(id).toUpperCase(); if (o) all[k] = { ...o, at: Date.now() }; else delete all[k]; write(CARDS, all); }
+export function cardEditIssue(id, name, o, orig) {
+  const payload = { kind: 'digimon-sim-card-edit', appVersion: APP_VERSION, id, name, edit: { main: o.main, inherited: o.inherited, security: o.security }, notes: o.notes };
+  const body = `**Note for Claude:** ${o.notes || '—'}\n\n**Card:** ${name} (${id})\n\n**My text (how the game should read it):**\n\nMain: ${o.main || '—'}\n\nInherited: ${o.inherited || '—'}\n\nSecurity: ${o.security || '—'}\n\n**What the game had:**\n\nMain: ${orig.main || '—'}\n\nInherited: ${orig.inherited || '—'}\n\nSecurity: ${orig.security || '—'}\n\n<details><summary>Data</summary>\n\n\`\`\`json\n${JSON.stringify(payload, null, 1)}\n\`\`\`\n</details>\n\n_Build the wording in generally (cards.js / engine.js) so every card with it works; the real card text and the rules win._`;
+  return { title: `Card edit: ${name} (${id})`, body, labels: ['rule-fix'] };
+}
+
+// ---------- dev options (Dev → Options): only take effect while the Dev menu is unlocked ----------
+const OPTS = 'digisim.dev.opts.v1';
+export const DEV_OPTION_LIST = [
+  { key: 'markManual', label: 'Mark cards with manual text', hint: 'A ⚠ badge on cards in play and in hand that still have text the game leaves to you.', def: true },
+  { key: 'showOppHand', label: "Show the opponent's hand", hint: 'Face-up row above their side, for testing what the AI holds.', def: false },
+  { key: 'logAbilities', label: 'Log every ability as it runs', hint: 'Adds "▸ [When Digivolving] Name: what it does" lines to the log.', def: false },
+  { key: 'seed', label: 'Fixed shuffle (seed)', hint: 'The same number gives the same shuffle every game — handy for repeating a bug. Empty = random.', type: 'number', def: '' },
+  { key: 'sandboxMemory', label: 'Test games start with memory', hint: 'Memory you start with in a Test this card game (0–10).', type: 'number', def: 5 },
+];
+export function devOptions() { const o = read(OPTS, {}); const out = {}; for (const d of DEV_OPTION_LIST) out[d.key] = o[d.key] ?? d.def; return out; }
+export function setDevOption(k, v) { write(OPTS, { ...read(OPTS, {}), [k]: v }); }
+// The option's value while the Dev menu is unlocked, otherwise its default (so players never see dev behaviour).
+export function devOpt(k) { const d = DEV_OPTION_LIST.find((x) => x.key === k); return devUnlocked() ? devOptions()[k] : d?.def; }

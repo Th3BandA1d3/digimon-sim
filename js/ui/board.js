@@ -3,7 +3,8 @@ import { $, $$, h, toast, sheet, download } from './dom.js';
 import { abilityLabel } from '../cards.js';
 import { kwText } from '../engine.js';
 import { getSettings } from '../storage.js';
-import { devOn, recordFound } from '../devfixes.js';
+import { devOn, recordFound, devOpt } from '../devfixes.js';
+import { explainEffect } from './explain.js';
 import { sleep } from '../util.js';
 import { PREVIEW, installHold } from './hold.js';
 import { attachDrag } from './drag.js';
@@ -176,6 +177,8 @@ export class GameView {
       // An ability starts resolving: a "[When Digivolving] Greymon" chip (security effects show in the reveal).
       ability: (pl, ab, card, st, ctx) => {
         if (!card?.def || !(ab?.effects?.length || ab?.unhandled?.length)) return;
+        // Dev → Options → Log every ability: what ran, in plain words.
+        if (devOpt('logAbilities')) { const what = ab.effects.map((e) => { try { return explainEffect(e); } catch { return e.type; } }).join('; '); this.logLines.push({ m: `▸ ${abilityLabel(ab) || 'Effect'} ${card.def.name}: ${what || '(manual step)'}${ab.unhandled?.length ? ` · not automated: ${ab.unhandled.join(' / ')}` : ''}`, kind: 'dev', t: this.g.turn }); }
         const label = abilityLabel(ab) || (ab.delay ? '<Delay>' : 'Effect');
         if (ctx?.security && this.sec.open) { this.sec.result(`${label} effect`, 'good'); return; }
         timingChip(label, card.def.name, { mine: this.o.watch ? pl === this.g.players[0] : pl === this.me });
@@ -269,15 +272,17 @@ export class GameView {
     const strip = mine ? `<div class="strip">${sec}${raising}<span class="grow"></span>${deck}${trash}</div>` : `<div class="strip">${trash}${deck}<span class="grow"></span>${raising}${sec}</div>`;
     const name = `<div class="who ${active ? 'active' : ''}"><b>${h(pl.name)}</b><span>✋ ${pl.hand.length}</span>${active ? `<em>${mine ? 'Your turn' : 'Their turn'}</em>` : ''}</div>`;
     const field = `<div class="field" data-side="${mine ? 'me' : 'them'}">${pl.field.length ? pl.field.map((st) => this.stackHtml(st, pl)).join('') : '<div class="emptyf">Battle area</div>'}</div>`;
-    const hand = mine ? `<div class="hand">${pl.hand.map((c, i) => { const can = this.acts?.some((a) => a.card === c && (a.cost ?? 0) <= Math.max(0, this.g.mem(this.me))); return `<button class="card hc ${can ? 'can' : ''}" data-hand="${i}">${cardFace(c.def, { small: true })}</button>`; }).join('') || '<span class="hint">No cards in hand</span>'}</div>` : '';
-    return `<section class="side mat ${mine ? 'me' : 'them'} ${active ? 'active' : ''}"><i class="emblem"></i>${mine ? field + strip + name : name + strip + field}</section>${hand}`;
+    const hand = mine ? `<div class="hand">${pl.hand.map((c, i) => { const can = this.acts?.some((a) => a.card === c && (a.cost ?? 0) <= Math.max(0, this.g.mem(this.me))); return `<button class="card hc ${can ? 'can' : ''}" data-hand="${i}">${devOpt('markManual') && c.def.manual?.length ? '<i class="devwarn">⚠</i>' : ''}${cardFace(c.def, { small: true })}</button>`; }).join('') || '<span class="hint">No cards in hand</span>'}</div>` : '';
+    const peek = !mine && devOpt('showOppHand') ? `<div class="hand opphand" aria-label="Opponent's hand (Dev)">${pl.hand.map((c) => `<div class="card">${cardFace(c.def, { small: true })}</div>`).join('') || '<span class="hint">Empty hand</span>'}</div>` : '';
+    return `${peek}<section class="side mat ${mine ? 'me' : 'them'} ${active ? 'active' : ''}"><i class="emblem"></i>${mine ? field + strip + name : name + strip + field}</section>${hand}`;
   }
   stackHtml(st, pl) {
     const g = this.g; const top = g.top(st).def;
     const can = this.acts?.some((a) => a.st === st && ['attack', 'activate'].includes(a.type)) || this.acts?.some((a) => a.type === 'digivolve' && a.st === st && this.sel && a.card === this.sel);
     const fx = this.lastFx?.uid === st.uid ? `fx-${this.lastFx.kind}` : '';
     const k = g.kw(st); const tags = [k.blocker && 'B', k.sa > 0 && `+${k.sa}`, k.rush && 'R', k.piercing && 'P', k.jamming && 'J'].filter(Boolean);
-    return `<button class="stack ${st.suspended ? 'sus' : ''} ${can ? 'can' : ''} ${fx}" data-st="${st.uid}">${cardFace(top, { small: true, dp: top.dp != null ? g.dp(st) : null })}
+    const warn = devOpt('markManual') && st.cards.some((c) => c.def.manual?.length) ? '<i class="devwarn" title="Has text the game leaves to you">⚠</i>' : '';
+    return `<button class="stack ${st.suspended ? 'sus' : ''} ${can ? 'can' : ''} ${fx}" data-st="${st.uid}">${warn}${cardFace(top, { small: true, dp: top.dp != null ? g.dp(st) : null })}
       ${st.cards.length > 1 ? `<i class="under">${st.cards.length - 1}</i>` : ''}${tags.length ? `<i class="kws">${tags.join(' ')}</i>` : ''}</button>`;
   }
   gaugeHtml() {

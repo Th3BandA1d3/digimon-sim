@@ -2,7 +2,7 @@
 // Text is split into abilities by timing tags ([On Play], [When Digivolving], [Your Turn] …), each ability into
 // sentences, and each sentence is matched against rule(...) patterns below. Anything not understood is kept in
 // `unhandled` so the game can hand it to the player as a manual step (and the Dev menu can collect it).
-import { fixFor } from './devfixes.js';
+import { fixFor, cardOverride } from './devfixes.js';
 
 export const COLORS = ['Red', 'Blue', 'Yellow', 'Green', 'Black', 'Purple', 'White'];
 export const TIMING_TAGS = {
@@ -755,12 +755,15 @@ export function parseEvoSpec(spec) {
   return out.length ? out : null;
 }
 export function makeDef(raw) {
+  // Dev → Cards → Edit text: the owner's own text for this card, used instead of the fetched text (this device only).
+  const ov = raw?.id ? cardOverride(raw.id) : null;
+  if (ov) raw = { ...raw, main: ov.main ?? raw.main, inherited: ov.inherited ?? raw.inherited, security: ov.security ?? raw.security, edited: true };
   raw = splitHeadings(raw);
   rememberTokens([raw.main, raw.inherited, raw.security].filter(Boolean).join('\n'));
   const def = {
     id: raw.id, name: raw.name, type: raw.type || 'Digimon', level: raw.level ?? null, playCost: raw.playCost ?? null, dp: raw.dp ?? null,
     colors: raw.colors?.length ? raw.colors : ['Colorless'], evo: raw.evo || [], traits: (raw.traits || []).map((x) => x.toLowerCase()), image: raw.image || '',
-    main: raw.main || '', inheritedText: raw.inherited || '', securityText: raw.security || '', demo: !!raw.demo,
+    main: raw.main || '', inheritedText: raw.inherited || '', securityText: raw.security || '', demo: !!raw.demo, edited: !!raw.edited,
   };
   // Special digivolution conditions: "[Digivolve] [Keramon]: Cost 0", "[Digivolve] [Infermon]/Lv.5 w/[CS] trait: Cost 3".
   const ALT = /\[?\[Digivolve\]\s*(?:((?:\[[^\]]+\]\s*\/?\s*)+?)(?:\/?\s*Lv\.?\s?(\d+))?|Lv\.?\s?(\d+))(?:\s*w\/\s*\[([^\]]+)\] trait)?\s*:\s*Cost\s*(\d+)\]?/gi;

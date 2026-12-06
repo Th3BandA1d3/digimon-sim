@@ -6,6 +6,16 @@ import { abilityLabel, tokenDef } from './cards.js';
 export const MEM_MAX = 10;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
+// "You goes first." → "You go first." (the human player's default name is "You").
+const YOU_VERB = { goes: 'go', has: 'have', does: 'do', is: 'are', was: 'were' };
+export function youGrammar(m) {
+  return String(m).replace(/(^|[.:—] )You (\w+)\b/g, (all, pre, v) => {
+    if (YOU_VERB[v]) return `${pre}You ${YOU_VERB[v]}`;
+    if (/(?:ss|sh|ch|x|z)es$/.test(v)) return `${pre}You ${v.slice(0, -2)}`;
+    if (/s$/.test(v) && !/ss$/.test(v) && v.length > 3) return `${pre}You ${v.slice(0, -1)}`;
+    return all;
+  }).replace(/\bYou's\b/g, 'Your');
+}
 export class Game {
   // opts: { players: [{ name, ctrl, main: [def], eggs: [def], isAI }], seed, io, first }
   constructor(opts) {
@@ -27,7 +37,7 @@ export class Game {
   }
   inst(def, owner) { return { uid: uid('c'), def, owner }; }
   opp(pl) { return this.players[1 - pl.idx]; }
-  log(msg, kind = '') { this.io.log?.(msg, kind); }
+  log(msg, kind = '') { this.io.log?.(youGrammar(msg), kind); }
   async pace(kind) { await this.io.pace?.(kind); }
 
   // ---------- memory ----------
@@ -179,6 +189,7 @@ export class Game {
       }
     }
     for (const pl of this.players) { for (let i = 0; i < 5; i++) { const c = pl.deck.pop(); if (c) pl.security.push(c); } }
+    if (this.testSetup) await this.testSetup(this); // Dev → Test this card: put the card in hand, set memory
     this.log(`${this.active.name} goes first.`, 'turn');
     this.io.changed?.();
   }

@@ -10,7 +10,7 @@ import { analyseDeck, sampleHand } from './analysis.js';
 import { Game } from './engine.js';
 import { AIController, GoldfishController } from './ai.js';
 import { GameView, HumanController, cardFace, cardDetails } from './ui/board.js';
-import { devOn, devUnlocked, lockDev, APP_VERSION, recordFound } from './devfixes.js';
+import { devOn, devUnlocked, lockDev, APP_VERSION, recordFound, devOpt } from './devfixes.js';
 import { applyTheme, themeMode, CUSTOM_DEFAULT, CUSTOM_PRESETS, validHex } from './theme.js';
 import { devScreen, devUnlock } from './ui/devui.js';
 import { howToPlay } from './ui/coach.js';
@@ -142,10 +142,21 @@ async function startGame(cfg) {
   const firstIdx = cfg.first === 'me' ? 0 : cfg.first === 'them' ? 1 : undefined;
   let view;
   const human = { name: set.name || 'You', main: m.main, eggs: m.eggs };
+  // Dev → Test this card: 4 copies go into your deck; one starts in your hand with memory to spend.
+  let testDef = null;
+  if (cfg.sandbox) { testDef = makeDef(cfg.sandbox); if (testDef.type === 'Digi-Egg') human.eggs = [testDef, testDef, ...m.eggs]; else human.main = [...m.main, testDef, testDef, testDef, testDef]; }
+  const devSeed = devOpt('seed'); if (cfg.seed == null && devSeed !== '' && devSeed != null && Number.isFinite(+devSeed)) cfg = { ...cfg, seed: +devSeed };
   const ai = { name: cfg.fish ? 'Goldfish' : `AI (${cfg.level})`, ctrl: cfg.fish ? new GoldfishController() : new AIController(cfg.level), main: t.main, eggs: t.eggs, isAI: true };
   const game = new Game({ seed: cfg.seed ?? ((Date.now() ^ (Math.random() * 1e9)) >>> 0), first: firstIdx, players: [human, ai], io: {} });
   view = new GameView(game, { root: app, coach: !!cfg.coach, onExit: () => go('home'), onAgain: () => startGame({ ...cfg, seed: undefined, coach: false }), onHelp: () => helpSheet() });
   human.ctrl = new HumanController(view); game.players[0].ctrl = human.ctrl;
+  if (testDef) game.testSetup = (g) => {
+    const pl = g.players[0]; const zone = testDef.type === 'Digi-Egg' ? pl.eggs : pl.deck;
+    const i = zone.findIndex((c) => c.def === testDef);
+    if (i >= 0) { const [c] = zone.splice(i, 1); if (testDef.type === 'Digi-Egg') zone.push(c); else pl.hand.push(c); }
+    const mem = Math.max(0, Math.min(10, +devOpt('sandboxMemory') || 0)); g.memory = mem;
+    g.log(`Test game: ${testDef.name} is in your ${testDef.type === 'Digi-Egg' ? 'Digi-Egg deck (top)' : 'hand'}, with ${mem} memory to start.`, 'turn');
+  };
   game.io = view.io();
   view.mount();
   try { await game.run(); } catch (err) { console.error(err); toast('Something went wrong: ' + err.message, 6000); }
@@ -421,6 +432,12 @@ const devTools = {
   decks: allDeckChoices,
   cardsFor: deckCards,
   test: (key) => startGame({ mine: key, theirs: DEMO_DECKS[Math.floor(Math.random() * DEMO_DECKS.length)].key, level: 'normal', first: 'me' }),
+  // Dev → Test this card: a quick game vs the easy AI with the card in hand (demo decks, so it works offline too).
+  sandbox: async (id) => {
+    const raw = DEMO_CARDS[id] || (await getCards([id]).catch(() => new Map())).get(id);
+    if (!raw) return toast(`${id} couldn't be loaded (are you offline?)`, 4000);
+    startGame({ mine: 'demo-red', theirs: 'demo-blue', level: 'easy', first: 'me', sandbox: raw });
+  },
   lookup: async (id) => DEMO_CARDS[id] || (await getCards([id])).get(id) || null,
 };
 screens.dev = () => (devOn() ? devScreen(app, go, devTools) : go('home'));
